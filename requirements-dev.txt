@@ -1,0 +1,10 @@
+
+-r requirements.txt
+
+# Automated testing
+pytest
+pytest-cov
+httpx
+
+# Code quality
+ruff
