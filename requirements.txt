@@ -1,0 +1,26 @@
+
+# Backend and API
+fastapi
+uvicorn
+python-multipart
+pydantic
+
+# Database
+sqlalchemy
+
+# Frontend
+streamlit
+requests
+plotly
+
+# Static PE analysis
+pefile
+
+# Data and image processing
+numpy
+pandas
+Pillow
+
+# Classical machine learning
+scikit-learn
+lightgbm
