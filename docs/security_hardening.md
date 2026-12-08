@@ -1,0 +1,241 @@
+# Security Hardening Register — Schrödinger's Detector
+
+This register tracks all outstanding security requirements, known implementation weaknesses, deferred controls, and operational limitations that must be addressed before processing actual malicious executable samples.
+
+> [!CAUTION]
+> Actual malware processing remains **prohibited** until all mandatory pre-malware security controls in this register are implemented, independently verified, and approved by the human developers in an appropriate isolated laboratory environment. The current application is approved for development using harmless synthetic fixtures only.
+
+## Status Definitions
+
+- **Implemented**: Code or configuration exists in the repository for the control, but independent verification is still pending.
+- **Partially Implemented**: Initial or baseline checks exist (for example, in-process bounds checks), while full enforcement or isolation remains deferred.
+- **Planned**: Not yet implemented; scheduled for a future checkpoint or pre-malware lab phase.
+- **Independently Verified**: Implemented, tested, and verified by independent review against acceptance criteria.
+
+## Maintenance Policy
+
+At the end of every subsequent implementation assignment, newly discovered security limitations must be added to this register and existing items updated strictly based on verified evidence. Do not mark an item resolved merely because implementation code exists.
+
+---
+
+## Security Requirements Register
+
+### SEC-01: Isolated PE parsing worker process
+- **ID**: `SEC-01`
+- **Affected Component**: `backend/modules/ingestion.py`, `backend/modules/pe_extractor.py`, future `backend/modules/pipeline.py`
+- **Description**: PE parsing currently executes in-process inside the FastAPI application process via `pefile`. A parser crash, memory exhaustion, or native extension fault in-process would take down or compromise the API process.
+- **Risk and Priority**: High / Critical (Pre-Malware Blocker)
+- **Current Status**: `Planned`
+- **Required Remediation**: Execute untrusted PE parsing inside a dedicated, short-lived worker subprocess with no shared mutable state and no network/filesystem privileges.
+- **Verification and Acceptance Criteria**: Confirm PE parsing runs in a separate OS process; verify worker crash does not terminate the FastAPI process and returns a sanitized `422`/`500` error.
+- **Relevant Checkpoint**: Pre-Malware Hardening (post-FYP-I core)
+- **Evidence of Completion**: Pending.
+
+### SEC-02: Hard CPU and wall-clock processing limits
+- **ID**: `SEC-02`
+- **Affected Component**: `backend/modules/pe_extractor.py`, future worker runner
+- **Description**: In-process `pefile` parsing has no hard CPU time or wall-clock timeout; pathological PE structures could stall a request handler.
+- **Risk and Priority**: High / High (Pre-Malware Blocker)
+- **Current Status**: `Planned`
+- **Required Remediation**: Enforce OS-level CPU time and wall-clock timeout limits on the isolated parser worker and terminate timed-out workers cleanly.
+- **Verification and Acceptance Criteria**: Automated test submits a slow/pathological parsing workload and verifies termination within the configured timeout with a controlled error response.
+- **Relevant Checkpoint**: Pre-Malware Hardening
+- **Evidence of Completion**: Pending.
+
+### SEC-03: Hard parser memory limits
+- **ID**: `SEC-03`
+- **Affected Component**: `backend/modules/ingestion.py`, `backend/modules/pe_extractor.py`, future worker runner
+- **Description**: In-process Python execution has no hard virtual/resident memory cap; `pefile` allocations on crafted headers or tables are only bounded by post-header structural limits.
+- **Risk and Priority**: High / High (Pre-Malware Blocker)
+- **Current Status**: `Planned`
+- **Required Remediation**: Apply OS-level memory limits (e.g., job object / `RLIMIT_AS`) to the isolated parser worker process.
+- **Verification and Acceptance Criteria**: Verify memory-exhaustion test case is terminated at the configured cap without crashing the host API service.
+- **Relevant Checkpoint**: Pre-Malware Hardening
+- **Evidence of Completion**: Pending.
+
+### SEC-04: Approved isolated malware analysis environment
+- **ID**: `SEC-04`
+- **Affected Component**: Deployment / Lab Environment (`docs/security.md`)
+- **Description**: Development currently occurs on an ordinary host virtual environment, which is not a malware sandbox.
+- **Risk and Priority**: Critical / Critical (Pre-Malware Blocker)
+- **Current Status**: `Planned`
+- **Required Remediation**: Establish an approved, isolated laboratory VM/environment with networking disabled, shared folders/clipboard disabled, and restricted filesystem permissions before introducing any live ransomware samples.
+- **Verification and Acceptance Criteria**: Documented lab approval and environment checklist signed off by the human developers.
+- **Relevant Checkpoint**: Pre-Malware Lab Readiness
+- **Evidence of Completion**: Pending.
+
+### SEC-05: Complete malformed import-directory validation
+- **ID**: `SEC-05`
+- **Affected Component**: `backend/modules/pe_extractor.py`
+- **Description**: `pefile` can emit warnings or skip descriptors silently when parsing malformed import tables. Partial validation exists (`_parse_normal_imports` checks `pe.get_warnings()`, empty descriptors, invalid DLL names), but edge cases in malformed thunk chains or bound/delay descriptors require ongoing verification.
+- **Risk and Priority**: Medium / High
+- **Current Status**: `Partially Implemented`
+- **Required Remediation**: Audit all `pefile` import-parsing warning paths and ensure every malformed or truncated import structure raises `PEExtractionError` rather than producing partial/zeroed vectors.
+- **Verification and Acceptance Criteria**: Regression and fuzz tests covering malformed descriptors, corrupted thunks, and truncated import name entries all fail closed with `PEExtractionError`.
+- **Relevant Checkpoint**: Checkpoints 2–3 (initial) / Pre-Malware Hardening (complete)
+- **Evidence of Completion**: Partial unit tests in `tests/test_pe_extractor.py` (`test_malformed_import_directory_rva_is_rejected_not_zeroed`, `test_malformed_import_thunks_raises_extraction_error_instead_of_zeroing`).
+
+### SEC-06: File-backed import-directory boundary validation
+- **ID**: `SEC-06`
+- **Affected Component**: `backend/modules/pe_extractor.py`
+- **Description**: The import directory header offset is checked (`import_offset + 20 <= file_size`), but individual thunk arrays and `IMAGE_IMPORT_BY_NAME` strings referenced across RVAs still rely on `pefile`'s internal RVA mapping bounds.
+- **Risk and Priority**: Medium / Medium
+- **Current Status**: `Partially Implemented`
+- **Required Remediation**: Verify file-backed bounds across import descriptors, thunk tables, and name strings, rejecting out-of-file or unmapped references deterministically.
+- **Verification and Acceptance Criteria**: Tests with out-of-bounds thunk RVAs and truncated name strings consistently raise `PEExtractionError`.
+- **Relevant Checkpoint**: Checkpoints 2–3 (initial) / Pre-Malware Hardening (complete)
+- **Evidence of Completion**: Partial check in `_parse_normal_imports` (`backend/modules/pe_extractor.py`).
+
+### SEC-07: Import parsing workload limits
+- **ID**: `SEC-07`
+- **Affected Component**: `backend/modules/_pe_validation.py`, `backend/modules/pe_extractor.py`
+- **Description**: `MAX_IMPORT_ENTRIES = 10_000` and `max_repeated_symbol = 120` bound output/repetition, but `MAX_IMPORT_ENTRIES` is checked while iterating `pefile`'s already-parsed `DIRECTORY_ENTRY_IMPORT` rather than before `pefile` allocates import structures.
+- **Risk and Priority**: Medium / High
+- **Current Status**: `Partially Implemented`
+- **Required Remediation**: Combine early descriptor-table size bounds with worker CPU/memory limits (`SEC-02`, `SEC-03`) to prevent pathological import tables from exhausting resources during `parse_data_directories`.
+- **Verification and Acceptance Criteria**: Verify oversized/cyclic import tables are bounded in time and memory before worker exhaustion.
+- **Relevant Checkpoint**: Checkpoints 2–3 (initial) / Pre-Malware Hardening (complete)
+- **Evidence of Completion**: Partial bounds in `backend/modules/_pe_validation.py` and `backend/modules/pe_extractor.py`.
+
+### SEC-08: Overlapping section resource-consumption controls
+- **ID**: `SEC-08`
+- **Affected Component**: `backend/modules/_pe_validation.py`, `backend/modules/pe_extractor.py`
+- **Description**: Section validation checks individual section raw offsets/sizes against `file_size`, but does not cap cumulative bytes hashed/entropy-computed across many overlapping sections pointing to the same file range.
+- **Risk and Priority**: Medium / Medium
+- **Current Status**: `Planned`
+- **Required Remediation**: Enforce a cumulative section-byte processing budget or deduplicate entropy computation / reject excessive overlapping raw ranges.
+- **Verification and Acceptance Criteria**: Synthetic PE with 256 overlapping sections spanning 10 MiB completes within bounded time/work or is rejected cleanly.
+- **Relevant Checkpoint**: Pre-Malware Hardening
+- **Evidence of Completion**: Pending.
+
+### SEC-09: HTTP request-level upload size enforcement
+- **ID**: `SEC-09`
+- **Affected Component**: Future `backend/api/` upload route (Checkpoint 4)
+- **Description**: `MAX_UPLOAD_BYTES` (10 MiB) is currently enforced in `ingest_bytes()` only after bytes are in memory; HTTP request-level streaming enforcement during receipt is not yet implemented.
+- **Risk and Priority**: High / High
+- **Current Status**: `Planned`
+- **Required Remediation**: Enforce `MAX_UPLOAD_BYTES` while streaming multipart upload chunks in the FastAPI endpoint and abort oversized requests with `413` before buffering the entire body.
+- **Verification and Acceptance Criteria**: API integration test sends an oversized multipart stream and receives `413` without buffering the full payload.
+- **Relevant Checkpoint**: Checkpoint 4 (API & Upload Integration)
+- **Evidence of Completion**: Pending.
+
+### SEC-10: Multipart temporary-file and buffering security review
+- **ID**: `SEC-10`
+- **Affected Component**: Future `backend/api/` upload route, Starlette `python-multipart` configuration
+- **Description**: Starlette/FastAPI `UploadFile` may spool uploads larger than its internal threshold to OS temporary files. Spooling behavior and cleanup have not yet been reviewed for malicious binaries.
+- **Risk and Priority**: High / High (Pre-Malware Blocker)
+- **Current Status**: `Planned`
+- **Required Remediation**: Review `python-multipart` / `UploadFile` spooling thresholds, temporary directory permissions, and deterministic file-handle/temp-file cleanup on both success and error paths.
+- **Verification and Acceptance Criteria**: Documented buffering review and automated test confirming zero leftover temporary files after valid and failed uploads.
+- **Relevant Checkpoint**: Checkpoint 4 / Pre-Malware Hardening
+- **Evidence of Completion**: Pending.
+
+### SEC-11: Raw executable retention and cleanup verification
+- **ID**: `SEC-11`
+- **Affected Component**: `backend/modules/ingestion.py`, future `backend/modules/pipeline.py`, `backend/database/models.py`
+- **Description**: `ingest_bytes()` operates in memory without disk writes, and the `analyses` table has no raw payload column, but end-to-end upload-to-persistence cleanup has not yet been implemented or verified.
+- **Risk and Priority**: High / High
+- **Current Status**: `Partially Implemented`
+- **Required Remediation**: Verify in end-to-end API tests that raw executable bytes are never written to `storage/`, `data/`, or temp directories, and are dereferenced immediately after analysis.
+- **Verification and Acceptance Criteria**: End-to-end upload test confirms no raw binary artifacts exist on disk or in SQLite after analysis completion or failure.
+- **Relevant Checkpoint**: Checkpoint 4 / Checkpoint 5
+- **Evidence of Completion**: Unit test `test_ingestion_does_not_persist_raw_executable_to_disk` in `tests/test_ingestion.py`.
+
+### SEC-12: Concurrent analysis resource limits
+- **ID**: `SEC-12`
+- **Affected Component**: `backend/main.py`, future `backend/modules/pipeline.py`
+- **Description**: FastAPI/Uvicorn has no concurrency semaphore or queue limit on simultaneous PE analyses, allowing concurrent requests to multiply memory and CPU usage.
+- **Risk and Priority**: Medium / Medium
+- **Current Status**: `Planned`
+- **Required Remediation**: Bound concurrent analysis executions (e.g., semaphore or bounded worker pool) and return controlled `503` backpressure if saturated.
+- **Verification and Acceptance Criteria**: Load/concurrency test verifies active analyses never exceed the configured concurrency limit.
+- **Relevant Checkpoint**: Pre-Malware Hardening
+- **Evidence of Completion**: Pending.
+
+### SEC-13: Parser dependency vulnerability assessment
+- **ID**: `SEC-13`
+- **Affected Component**: `requirements.txt`, `requirements-lock.txt` (`pefile`, `Pillow`, `fastapi`, `python-multipart`)
+- **Description**: Third-party parsing and web dependencies have not yet undergone a formal CVE/advisory audit against pinned lockfile versions.
+- **Risk and Priority**: Medium / Medium
+- **Current Status**: `Planned`
+- **Required Remediation**: Audit pinned dependency versions in `requirements-lock.txt` against known security advisories and document findings/upgrades before real malware testing.
+- **Verification and Acceptance Criteria**: Documented dependency audit report with no unmitigated critical/high parser CVEs.
+- **Relevant Checkpoint**: Pre-Malware Hardening
+- **Evidence of Completion**: Pending.
+
+### SEC-14: Trusted model artifact integrity verification
+- **ID**: `SEC-14`
+- **Affected Component**: Future `backend/modules/classifier.py`, `backend/database/models.py` (`model_versions.artifact_sha256`)
+- **Description**: Model loading/inference is not yet implemented. Loading unverified or untrusted model files poses deserialization and integrity risks.
+- **Risk and Priority**: High / High
+- **Current Status**: `Planned`
+- **Required Remediation**: Enforce SHA-256 checksum verification of model artifacts against trusted metadata, validate exact `feature_schema_version` (`pe-v1`) match, and prohibit unsafe pickle/arbitrary deserialization.
+- **Verification and Acceptance Criteria**: Tests verify tampered or schema-mismatched model artifacts are rejected and prediction status defaults to `error` or `not_evaluated`.
+- **Relevant Checkpoint**: Conditional ML Integration (Phase 4)
+- **Evidence of Completion**: Pending.
+
+### SEC-15: Malformed-input robustness and fuzz testing
+- **ID**: `SEC-15`
+- **Affected Component**: `backend/modules/ingestion.py`, `backend/modules/pe_extractor.py`, `backend/modules/_pe_validation.py`
+- **Description**: Current tests use deterministic synthetic malformed fixtures; systematic fuzzing/mutation testing of `pefile` and extractor boundaries has not yet been performed.
+- **Risk and Priority**: Medium / Medium
+- **Current Status**: `Planned`
+- **Required Remediation**: Run bounded mutation/fuzz testing over PE headers, section tables, and import directories to verify no unhandled exceptions or hangs occur.
+- **Verification and Acceptance Criteria**: Fuzz suite completes without unhandled exceptions, crashes, or hangs; any discovered edge cases have regression tests.
+- **Relevant Checkpoint**: Pre-Malware Hardening
+- **Evidence of Completion**: Pending.
+
+### SEC-16: Network isolation verification
+- **ID**: `SEC-16`
+- **Affected Component**: Backend/Frontend services, analysis host (`docs/security.md`)
+- **Description**: Backend defaults to `127.0.0.1` in `backend/config.py`, but runtime host network isolation and absence of outbound connections during analysis have not been verified in an isolated lab.
+- **Risk and Priority**: High / High (Pre-Malware Blocker)
+- **Current Status**: `Partially Implemented`
+- **Required Remediation**: Verify loopback-only binding in runtime configuration and disable outbound networking in the dedicated malware analysis environment.
+- **Verification and Acceptance Criteria**: Network verification confirms no external listeners and no outbound network access during sample analysis.
+- **Relevant Checkpoint**: Pre-Malware Lab Readiness
+- **Evidence of Completion**: Default `app_host="127.0.0.1"` verified in `tests/test_config.py`.
+
+### SEC-17: Restricted filesystem and process privileges
+- **ID**: `SEC-17`
+- **Affected Component**: OS service / worker execution context
+- **Description**: Development runs under the developer's normal user account without least-privilege filesystem ACLs or restricted process tokens.
+- **Risk and Priority**: High / Medium (Pre-Malware Blocker)
+- **Current Status**: `Planned`
+- **Required Remediation**: Run backend and parser worker under a dedicated low-privilege account with read/write access restricted strictly to `storage/` and read-only access to application code.
+- **Verification and Acceptance Criteria**: Privilege audit confirms parser worker cannot read/write outside designated directories.
+- **Relevant Checkpoint**: Pre-Malware Lab Readiness
+- **Evidence of Completion**: Pending.
+
+### SEC-18: Worker failure, timeout and recovery testing
+- **ID**: `SEC-18`
+- **Affected Component**: Future isolated worker runner & `backend/modules/pipeline.py`
+- **Description**: Recovery behavior when a parser worker crashes, times out, or is killed by OOM has not been implemented or tested.
+- **Risk and Priority**: Medium / Medium
+- **Current Status**: `Planned`
+- **Required Remediation**: Implement deterministic cleanup and error translation on worker failure/timeout, ensuring no partial DB commits or orphaned processes remain.
+- **Verification and Acceptance Criteria**: Automated tests simulate worker crash and timeout and verify clean DB rollback, process cleanup, and sanitized API error response.
+- **Relevant Checkpoint**: Pre-Malware Hardening
+- **Evidence of Completion**: Pending.
+
+### SEC-19: Dataset provenance and safe sample handling procedure
+- **ID**: `SEC-19`
+- **Affected Component**: `research/`, `data/`, `docs/security.md`
+- **Description**: RanDS dataset availability, checksums, split manifests, and offline handling procedures are not yet established.
+- **Risk and Priority**: High / High (Pre-Malware Blocker)
+- **Current Status**: `Planned`
+- **Required Remediation**: Document dataset source, SHA-256 manifest, offline storage location outside the Git repository, and chain-of-custody handling rules before acquiring or processing real samples.
+- **Verification and Acceptance Criteria**: Verified manifest and handling procedure approved by both developers; `git status` confirms zero dataset/sample files in repo.
+- **Relevant Checkpoint**: Conditional ML / Pre-Malware Lab Readiness
+- **Evidence of Completion**: Pending.
+
+### SEC-20: Final pre-malware security acceptance review
+- **ID**: `SEC-20`
+- **Affected Component**: Entire Schrödinger's Detector system
+- **Description**: Formal gate before any real ransomware or live malware sample may be submitted to the prototype.
+- **Risk and Priority**: Critical / Critical (Pre-Malware Blocker)
+- **Current Status**: `Planned`
+- **Required Remediation**: Complete and verify `SEC-01` through `SEC-19`, conduct a final security walkthrough, and record explicit human developer sign-off.
+- **Verification and Acceptance Criteria**: All `SEC-01`..`SEC-19` items verified as `Independently Verified` with written sign-off from both developers.
+- **Relevant Checkpoint**: Pre-Malware Gate
+- **Evidence of Completion**: Pending.
