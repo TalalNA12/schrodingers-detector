@@ -80,6 +80,11 @@ def load_analysis_record(
     return detail, image_bytes, image_error, None
 
 
+def _selector_key(state: MutableMapping[str, Any]) -> str:
+    """Return the versioned Streamlit selectbox key for history analysis inspection."""
+    return f"history_selected_analysis_{int(state.get('history_selector_version') or 0)}"
+
+
 def execute_delete_analysis(
     client: DetectorAPIClient,
     *,
@@ -94,8 +99,12 @@ def execute_delete_analysis(
 
     if state.get("selected_analysis_id") == analysis_id:
         state["selected_analysis_id"] = None
-    if state.get("history_selected_analysis") == analysis_id:
-        state.pop("history_selected_analysis", None)
+
+    selector_key = _selector_key(state)
+    state.pop(selector_key, None)
+    state.pop("history_selected_analysis", None)
+    state.pop(f"confirm_delete_analysis_{analysis_id}", None)
+    state["history_selector_version"] = int(state.get("history_selector_version") or 0) + 1
 
     latest = state.get("latest_analysis")
     if isinstance(latest, dict) and latest.get("id") == analysis_id:
@@ -150,9 +159,9 @@ def render_history_view(client: DetectorAPIClient) -> None:
         total = int(listing.get("total") or 0)
         items = list(listing.get("items") or [])
         if offset > 0 and not items and total > 0:
-            offset = 0
-            st.session_state["history_offset"] = 0
-            listing = client.list_analyses(limit=limit, offset=0)
+            offset = ((total - 1) // limit) * limit
+            st.session_state["history_offset"] = offset
+            listing = client.list_analyses(limit=limit, offset=offset)
             total = int(listing.get("total") or 0)
             items = list(listing.get("items") or [])
     except BackendAPIError as exc:
@@ -189,20 +198,17 @@ def render_history_view(client: DetectorAPIClient) -> None:
     labels_by_id = {int(item["id"]): _format_option_label(item) for item in items}
 
     current_selected = st.session_state.get("selected_analysis_id")
-    default_idx = option_ids.index(current_selected) if current_selected in option_ids else 0
-    if (
-        "history_selected_analysis" in st.session_state
-        and st.session_state["history_selected_analysis"] not in option_ids
-    ):
-        st.session_state["history_selected_analysis"] = option_ids[default_idx]
+    default_id = current_selected if current_selected in option_ids else option_ids[0]
+    selector_key = _selector_key(st.session_state)
+    if st.session_state.get(selector_key) not in option_ids:
+        st.session_state[selector_key] = default_id
 
     selected_id = int(
         st.selectbox(
             "Inspect Persisted Analysis",
             options=option_ids,
-            index=default_idx,
             format_func=lambda aid: labels_by_id.get(aid, f"#{aid}"),
-            key="history_selected_analysis",
+            key=selector_key,
         )
     )
     st.session_state["selected_analysis_id"] = selected_id

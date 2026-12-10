@@ -40,6 +40,7 @@ class _TestClientSession(requests.Session):
     def __init__(self, test_client: TestClient) -> None:
         super().__init__()
         self._test_client = test_client
+        self.requests: list[tuple[str, str]] = []
 
     def request(  # type: ignore[override]
         self,
@@ -48,6 +49,7 @@ class _TestClientSession(requests.Session):
         **kwargs: Any,
     ) -> requests.Response:
         parsed = urlsplit(url)
+        self.requests.append((method.upper(), parsed.path))
         kwargs.pop("timeout", None)
         backend_resp = self._test_client.request(method, parsed.path, **kwargs)
         out = requests.Response()
@@ -114,7 +116,10 @@ def test_end_to_end_notes_crud_report_export_and_deletion_via_real_api(
 
     state: dict[str, Any] = {
         "selected_analysis_id": analysis_id,
+        "history_selector_version": 0,
+        "history_selected_analysis_0": analysis_id,
         "history_selected_analysis": analysis_id,
+        f"confirm_delete_analysis_{analysis_id}": True,
         "latest_analysis": created,
         "latest_analysis_image": b"cached",
         "latest_analysis_image_error": None,
@@ -202,7 +207,10 @@ def test_end_to_end_notes_crud_report_export_and_deletion_via_real_api(
     assert ok_del_analysis is True
     assert str(analysis_id) in del_msg
     assert state["selected_analysis_id"] is None
+    assert state["history_selector_version"] == 1
+    assert "history_selected_analysis_0" not in state
     assert "history_selected_analysis" not in state
+    assert f"confirm_delete_analysis_{analysis_id}" not in state
     assert state["latest_analysis"] is None
     assert state["latest_analysis_image"] is None
     assert state["prepared_report"] is None
@@ -345,3 +353,92 @@ def _init_client_with_adapter(
     api_client.config = FrontendConfig()
     api_client._session = session_adapter
     api_client._base_url = api_client.config.api_base_url.rstrip("/")
+
+
+def test_delete_analysis_resets_selector_state_confirmation_final_record_and_pagination(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session_adapter = _TestClientSession(client)
+    monkeypatch.setattr(
+        DetectorAPIClient,
+        "__init__",
+        lambda self, config=None, *, session=None: _init_client_with_adapter(
+            self, session_adapter
+        ),
+    )
+
+    direct_client = DetectorAPIClient(FrontendConfig(), session=session_adapter)
+    first = direct_client.submit_analysis("first_sample.exe", build_synthetic_pe(is_pe64=False))
+    second = direct_client.submit_analysis("second_sample.exe", build_synthetic_pe(is_pe64=True))
+    first_id = int(first["id"])
+    second_id = int(second["id"])
+
+    app = AppTest.from_file(str(_APP_PATH))
+    app.session_state["active_view"] = "Analysis History"
+    app.run(timeout=10)
+    assert not app.exception
+
+    # Before deletion: newest (#2) is selected in the Inspect Persisted Analysis selectbox.
+    sb_before = next(sb for sb in app.selectbox if sb.label == "Inspect Persisted Analysis")
+    assert sb_before.value == second_id
+    assert any(opt.startswith(f"#{second_id} — ") for opt in sb_before.proto.options)
+
+    # Prepare report and delete #2
+    next(b for b in app.button if b.label == "Prepare JSON Report").click().run(timeout=10)
+    assert app.session_state["prepared_report"]["analysis_id"] == second_id
+
+    next(cb for cb in app.checkbox if "Confirm permanent deletion" in cb.label).check().run(
+        timeout=10
+    )
+    session_adapter.requests.clear()
+    next(b for b in app.button if b.label == "Delete Analysis").click().run(timeout=10)
+    assert not app.exception
+
+    # Strictly one DELETE request for #2 (no duplicate delete calls)
+    delete_calls_2 = [
+        req for req in session_adapter.requests if req[0] == "DELETE" and "/analyses/" in req[1]
+    ]
+    assert delete_calls_2 == [("DELETE", f"/api/v1/analyses/{second_id}")]
+
+    # Freshly mounted selectbox with explicit set_value=True and raw_value pointing to #1
+    sb_after = next(sb for sb in app.selectbox if sb.label == "Inspect Persisted Analysis")
+    assert sb_after.proto.id != sb_before.proto.id
+    assert sb_after.proto.set_value is True
+    assert sb_after.proto.raw_value.startswith(f"#{first_id} — ")
+    assert sb_after.value == first_id
+    assert not any(opt.startswith(f"#{second_id} — ") for opt in sb_after.proto.options)
+    assert app.session_state["prepared_report"] is None
+    assert f"confirm_delete_analysis_{second_id}" not in app.session_state
+
+    # Now delete the final remaining analysis (#1)
+    next(cb for cb in app.checkbox if "Confirm permanent deletion" in cb.label).check().run(
+        timeout=10
+    )
+    session_adapter.requests.clear()
+    next(b for b in app.button if b.label == "Delete Analysis").click().run(timeout=10)
+    assert not app.exception
+
+    delete_calls_1 = [
+        req for req in session_adapter.requests if req[0] == "DELETE" and "/analyses/" in req[1]
+    ]
+    assert delete_calls_1 == [("DELETE", f"/api/v1/analyses/{first_id}")]
+    assert direct_client.list_analyses()["total"] == 0
+    assert not any(sb.label == "Inspect Persisted Analysis" for sb in app.selectbox)
+    assert any("no analyses recorded" in info.value.lower() for info in app.info)
+    assert app.session_state["selected_analysis_id"] is None
+
+    # Pagination step-back: if offset points past end of list, steps back to valid last page
+    third = direct_client.submit_analysis("page_sample.exe", build_synthetic_pe(is_pe64=False))
+    third_id = int(third["id"])
+    paged_app = AppTest.from_file(str(_APP_PATH))
+    paged_app.session_state["active_view"] = "Analysis History"
+    paged_app.session_state["history_offset"] = 20
+    paged_app.run(timeout=10)
+    assert not paged_app.exception
+    assert paged_app.session_state["history_offset"] == 0
+    sb_paged = next(
+        sb for sb in paged_app.selectbox if sb.label == "Inspect Persisted Analysis"
+    )
+    assert sb_paged.value == third_id
+    assert sb_paged.proto.set_value is True

@@ -421,3 +421,11 @@ def test_dashboard_handles_unknown_prediction_status_and_bool_numbers(
 
     assert not complete_app.exception
     assert any("`lgbm-pe-v1:1.0`" in warn.value for warn in complete_app.warning)
+    captions = [cap.value for cap in complete_app.caption]
+    assert any(
+        "Files are analyzed statically without execution." in cap
+        and "Raw executable uploads are not intentionally retained; temporary upload buffering may occur."
+        in cap
+        for cap in captions
+    )
+    assert not any("never executed or stored" in cap.lower() for cap in captions)

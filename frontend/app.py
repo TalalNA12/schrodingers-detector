@@ -32,6 +32,8 @@ def _init_session_state() -> None:
         st.session_state["latest_analysis_image_error"] = None
     if "history_offset" not in st.session_state:
         st.session_state["history_offset"] = 0
+    if "history_selector_version" not in st.session_state:
+        st.session_state["history_selector_version"] = 0
     if "prepared_report" not in st.session_state:
         st.session_state["prepared_report"] = None
     if "history_flash_success" not in st.session_state:

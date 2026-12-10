@@ -65,7 +65,8 @@ def render_submit_view(client: DetectorAPIClient) -> None:
     st.subheader("Submit Windows PE Executable")
     st.caption(
         f"Upload a harmless PE32/PE32+ fixture (maximum {format_file_size(client.config.max_upload_bytes)}). "
-        "Files are validated and analyzed statically in memory; raw executables are never executed or stored."
+        "Files are analyzed statically without execution. "
+        "Raw executable uploads are not intentionally retained; temporary upload buffering may occur."
     )
 
     uploaded_file = st.file_uploader(
