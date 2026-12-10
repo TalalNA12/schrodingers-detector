@@ -17,7 +17,14 @@ Base URL: `http://127.0.0.1:8000/api/v1`. JSON except upload and image download.
 
 ## Upload
 
-Maximum 10 MiB (10,485,760 bytes). Reject oversized requests with 413, unsupported/malformed PE with 422, unknown resource with 404 and unexpected internal failures with sanitized 500. Enforce limits during receipt, not merely after reading the entire body. Never use filename as a path. Frontend must also limit uploads. Parser failures must not expose tracebacks. Use harmless test fixtures until containment is verified.
+Maximum 10 MiB (10,485,760 bytes). Reject oversized requests with 413, unsupported/malformed PE with 422, unknown resource with 404, concurrent capacity saturation with 503 and unexpected internal failures with sanitized 500. Enforce limits during receipt, not merely after reading the entire body. Never use filename as a path. Frontend must also limit uploads. Parser failures must not expose tracebacks. Use harmless test fixtures until containment is verified.
+
+### Concurrency limit (`POST /analyses`)
+
+- **Configuration**: `MAX_CONCURRENT_ANALYSES` (default `2`, supported integer bounds `1`–`16`).
+- **Admission**: Acquired non-blockingly before multipart form processing. Capacity is local to each backend application process; multi-process deployments require separate aggregate capacity coordination.
+- **503 Response**: When simultaneous capacity is exhausted, the backend returns HTTP `503` in the standard `ErrorResponse` format with `detail.code = "ANALYSIS_CAPACITY_EXHAUSTED"` (`{"detail":{"code":"ANALYSIS_CAPACITY_EXHAUSTED","message":"Analysis service is at capacity. Please retry shortly."}}`).
+- **Client behavior**: Present a temporary capacity message and allow the analyst to retry; do not classify `503` as invalid PE input.
 
 ## Result shape
 

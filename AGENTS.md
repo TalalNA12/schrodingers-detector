@@ -12,18 +12,20 @@ Do not implement CNN training, feature fusion, quantum ML, open-set family attri
 
 Read this file and the relevant current repository documents before making changes:
 
-- `README.md`: setup and collaboration workflow.
+- `README.md`: current implementation status, setup, launch and collaboration workflow.
 - `docs/scope.md`: deliverables and acceptance criteria.
 - `docs/security.md`: mandatory safety requirements.
+- `docs/security_hardening.md`: security requirements register (`SEC-01`–`SEC-20`) and pre-malware blockers.
 - `docs/architecture.md`: component boundaries.
 - `docs/database.md`: database schema.
 - `docs/api_contract.md`: frontend/backend interface.
 - `docs/feature_schema.md`: feature definitions and ordering.
-- `docs/progress.md`: verified progress and blockers.
+- `docs/ml_pipeline.md`: preliminary classical ML pipeline and deferred requirements (`ML-01`–`ML-03`).
+- `docs/progress.md`: verified progress, baseline and blockers.
 
-Use the agreed supervisor requirements and scope first, then approved repository contracts, assigned issues (when present), and the shared sprint plan. If they conflict, report the conflict and obtain agreement rather than silently changing a contract. Read the actual current files; do not infer their contents from an old chat. If repository access is unavailable, request the relevant files or terminal output.
+Use the agreed supervisor requirements and scope first, then approved repository contracts, assigned checkpoints and GitHub issues (when present). If they conflict, report the conflict and obtain agreement rather than silently changing a contract. Read the actual current files; do not infer their contents from an old chat. If repository access is unavailable, request the relevant files or terminal output.
 
-The seven-day sprint plan and daily report template are shared separately. Verify actual progress and remaining time rather than assuming tasks are complete because their scheduled day has passed.
+Development follows verified checkpoints rather than a fixed seven-day sprint schedule. Verify actual repository progress and test evidence rather than assuming any task or teammate deliverable is complete.
 
 ## 3. Ownership
 
@@ -31,18 +33,18 @@ Talal Nadeem Awan (backend, security and classical ML):
 
 - `backend/main.py`, `backend/config.py`, `backend/schemas.py`.
 - `backend/api/`, `backend/database/`.
-- `backend/modules/ingestion.py`, `pe_extractor.py`, `pipeline.py`, `classifier.py`, `reporting.py` (within `backend/modules/`).
-- `research/extract_features.py`, `research/train_model.py`, `research/evaluate_model.py`.
-- Backend tests and dependency maintenance.
+- Existing backend modules and security helpers: `backend/modules/_pe_validation.py`, `ingestion.py`, `pe_extractor.py`, `pipeline.py`, `classifier.py`, `reporting.py`.
+- `research/dataset.py`, `research/extract_features.py`, `research/train_model.py`, `research/evaluate_model.py`.
+- Associated backend, security and ML tests, plus dependency maintenance.
 
 Tayyeba Usman (frontend, vision and dataset preparation):
 
 - `frontend/` including the API client, upload interface, evidence visualization, history and notes.
 - `backend/modules/binary_image.py` and its tests.
 - `research/prepare_dataset.py`, RanDS metadata audit and partition preparation.
-- Frontend tests and documentation.
+- Frontend tests and related frontend documentation.
 
-Shared: architecture, API and feature contracts, database design, integration tests, documentation and release verification. Proposed file names may evolve by mutual agreement. Do not edit another developer's owned files, shared contracts or dependency definitions without coordination. The frontend must use the backend API, not directly access the database or independently parse executable contents.
+Shared: technical contracts and integration decisions, including architecture, API and feature contracts, database design, integration tests, shared documentation and release verification. Proposed file names may evolve by mutual agreement. Do not edit another developer's owned files, shared contracts or dependency definitions without coordination. The frontend must use the backend API, not directly access the database or independently parse executable contents.
 
 ## 4. Engineering rules
 
@@ -57,7 +59,7 @@ Shared: architecture, API and feature contracts, database design, integration te
 
 ## 5. Security — mandatory
 
-This is a public repository for defensive research. Follow `docs/security.md`.
+This is a public repository for defensive research. Follow `docs/security.md` and track pre-malware obligations in `docs/security_hardening.md`.
 
 - Never intentionally execute or dynamically load an uploaded PE sample.
 - Use harmless PE fixtures or synthetic data during ordinary development. A virtual environment is not a malware sandbox.
@@ -72,28 +74,34 @@ This is a public repository for defensive research. Follow `docs/security.md`.
 
 ## 6. Git and collaboration
 
-Before each task, inspect `git status`, the current branch, relevant files and the latest agreed base commit. Preserve existing work and report unexpected changes. Do not assume the foundation PR or another developer's PR has merged.
+Development follows verified checkpoints rather than a fixed seven-day schedule.
 
-Normally branch from updated `main`. While the initial foundation PR is pending, any early implementation based on its branch must be explicitly coordinated and later synchronized with merged `main` before review. Never bypass branch protection.
+- Before each task, verify the actual repository state (`git status`, current branch, `HEAD` commit, existing branches and relevant files). Preserve existing work and report unexpected changes.
+- Each developer normally maintains one active implementation branch. Do not create unnecessary branches for minor tasks.
+- Use focused commits for completed checkpoints and reviewed pull requests for integration.
+- While `main` remains behind the active implementation branch (`feature/backend-foundation`), do not blindly branch from `main`; verify the agreed base branch and coordinate synchronization before creating or merging branches.
+- Obtain explicit human authorization before creating or switching branches, committing, pushing, rebasing or merging. Never discard changes autonomously.
+- Never bypass `main` branch protection and never force-push shared branches.
+- Inspect staged file names and content before publishing to ensure no prohibited artifacts are included.
+- GitHub issues may be created as needed; a project board is optional. The repository is the authoritative technical record, not either developer's AI chat. Significant interface changes must be agreed and documented before dependent work proceeds.
 
-Use short-lived feature branches, focused commits and reviewed pull requests. Do not push directly to `main`, force-push shared branches, discard changes, or merge without required human approval. Inspect staged file names and content before publishing. Do not commit, push or merge autonomously unless explicitly authorized by the developer for that action.
+## 7. Agent coordination and developer assistance
 
-GitHub issues may be created as needed; a project board is optional. The repository is the authoritative technical record, not either developer's AI chat. Significant interface changes must be agreed and documented before dependent work proceeds.
+Before beginning work in any session:
 
-## 7. How to assist each developer
+- Identify the developer, active branch and assigned checkpoint, along with dependencies and acceptance criteria.
+- Read actual source code and repository documentation rather than relying on summaries or assuming teammate work is complete.
+- Respect file ownership; coordinate before touching shared contracts, dependencies or teammate-owned files.
+- Never claim a command, file inspection, test or verification was performed unless it actually ran and was observed.
+- Report failed tests, unexpected repository state and blockers immediately; do not advance past a failed verification without addressing it.
+- Obtain explicit human approval for significant architectural, interface or security decisions, as well as all Git write operations.
 
-At the beginning of a session, identify the developer, actual task, current progress, branch, dependencies and acceptance criteria. Use the shared sprint plan and actual repository evidence; do not assume work by the other developer is finished.
-
-Provide step-by-step guidance appropriate to the developer's experience and operating system. Talal uses Windows CMD unless he specifies otherwise; verify Tayyeba's environment before giving platform-specific commands. Explain what each command or code change does, how to verify it, and when to stop. Use file-based delivery or plain source code to avoid escaped Markdown copying errors.
-
-For agents with editing or terminal access, respect the same ownership, security and approval rules. Inspect existing code before editing. Never claim to have run a command, inspected a file or verified a result unless that actually occurred.
-
-Do not advance past a failed verification without addressing it. If blocked, identify the cause and propose a safe independent task or a coordinated fix. Protect mandatory functionality before attempting optional ML or visual polish.
+Provide step-by-step guidance appropriate to the developer's experience and operating system. Talal uses Windows CMD unless he specifies otherwise; verify Tayyeba's environment before giving platform-specific commands. Explain what each command or code change does, how to verify it and when to stop. Use file-based delivery or plain source code to avoid escaped Markdown copying errors. If blocked, identify the cause and propose a safe independent task or a coordinated fix. Protect mandatory functionality before attempting optional ML or visual polish.
 
 ## 8. Definition of done and handoff
 
-A task is complete only when its acceptance criteria are met, relevant tests have actually passed, documentation and interfaces remain consistent, and no prohibited artifacts are staged. Distinguish locally verified work, open PRs and reviewed/merged work.
+A checkpoint or task is complete only when its acceptance criteria are met, relevant tests have actually passed, documentation and interfaces remain consistent, and no prohibited artifacts are staged. Distinguish locally verified work, open PRs and reviewed/merged work.
 
-At the end of each session, help the developer fill the shared daily report template: date, sprint day, completed and ongoing tasks, branch, commits/PRs, tests and results, changes affecting the teammate, blockers and next tasks. Update the shared progress record only for verified work, with coordination if another developer is editing it.
+At the end of each checkpoint session, provide a concise handoff summary covering: developer, branch, `HEAD` commit, completed and pending tasks, tests/checks run with exact results, changes affecting the teammate, open blockers and recommended next checkpoint. Update `docs/progress.md` only for verified work, coordinating if another developer is editing it.
 
 The final milestone requires a real end-to-end demonstration with harmless PE input, persistent results across restarts, working CRUD, genuine evidence and JSON export, accurate architecture/ERD, and honest limitations. The optional classifier must not destabilize the mandatory prototype.
