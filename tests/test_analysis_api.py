@@ -44,7 +44,7 @@ def test_upload_valid_pe_returns_201_with_actual_evidence_and_persists(
 
     assert body["status"] == "complete"
     assert body["duplicate"] is False
-    assert body["image_available"] is False
+    assert body["image_available"] is True
     assert body["sample"]["sha256"] == expected_sha
     assert body["sample"]["filename"] == "fixture.exe"
     assert body["sample"]["file_size"] == len(pe_bytes)
@@ -69,7 +69,8 @@ def test_upload_valid_pe_returns_201_with_actual_evidence_and_persists(
             persisted = crud.get_analysis_by_id(fresh_session, body["id"])
             assert persisted is not None
             assert persisted.sample.sha256 == expected_sha
-            assert persisted.image_png is None
+            assert persisted.image_png is not None
+            assert persisted.image_png.startswith(b"\x89PNG\r\n\x1a\n")
     finally:
         engine.dispose()
 
@@ -203,7 +204,10 @@ def test_malformed_multipart_missing_file_or_extra_field_rejected(
 
 def test_unavailable_image_returns_404_and_json_report_excludes_raw_and_image_bytes(
     client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr("backend.modules.pipeline.resolve_image_converter", lambda: None)
+
     pe_bytes = build_synthetic_pe(
         imports_by_dll=[("KERNEL32.dll", ["CreateFileA"])],
     )
