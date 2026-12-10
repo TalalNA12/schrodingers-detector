@@ -12,7 +12,10 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from backend.api.analysis import router as analysis_router
+from backend.api.history import router as history_router
 from backend.config import API_V1_PREFIX, Settings, get_settings
 from backend.database.connection import (
     create_db_engine,
@@ -21,6 +24,108 @@ from backend.database.connection import (
     init_db,
 )
 from backend.schemas import ErrorDetail, ErrorResponse, HealthResponse
+
+# Multipart boundary and header framing allowance above MAX_UPLOAD_BYTES.
+MULTIPART_OVERHEAD_BYTES = 64 * 1024
+
+
+class _RequestBodyTooLargeError(Exception):
+    """Raised when streamed HTTP request bytes exceed the bounded upload limit."""
+
+
+class BoundedUploadMiddleware:
+    """Enforce a hard total HTTP request-body limit on POST /analyses during receipt."""
+
+    def __init__(self, app: ASGIApp, *, max_upload_bytes: int) -> None:
+        self.app = app
+        self.max_body_bytes = max_upload_bytes + MULTIPART_OVERHEAD_BYTES
+        self.target_path = f"{API_V1_PREFIX}/analyses"
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if (
+            scope["type"] != "http"
+            or scope.get("method") != "POST"
+            or scope.get("path") != self.target_path
+        ):
+            await self.app(scope, receive, send)
+            return
+
+        for header_name, header_value in scope.get("headers", []):
+            if header_name.lower() == b"content-length":
+                try:
+                    declared_length = int(header_value.decode("ascii"))
+                except (UnicodeDecodeError, ValueError):
+                    response = JSONResponse(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        content=ErrorResponse(
+                            detail=ErrorDetail(
+                                code="INVALID_CONTENT_LENGTH",
+                                message="Invalid Content-Length header.",
+                            )
+                        ).model_dump(),
+                    )
+                    await response(scope, receive, send)
+                    return
+
+                if declared_length < 0:
+                    response = JSONResponse(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        content=ErrorResponse(
+                            detail=ErrorDetail(
+                                code="INVALID_CONTENT_LENGTH",
+                                message="Invalid Content-Length header.",
+                            )
+                        ).model_dump(),
+                    )
+                    await response(scope, receive, send)
+                    return
+
+                if declared_length > self.max_body_bytes:
+                    response = JSONResponse(
+                        status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                        content=ErrorResponse(
+                            detail=ErrorDetail(
+                                code="PAYLOAD_TOO_LARGE",
+                                message="Request body exceeds maximum allowed upload limit.",
+                            )
+                        ).model_dump(),
+                    )
+                    await response(scope, receive, send)
+                    return
+
+        bytes_received = 0
+        response_started = False
+
+        async def bounded_receive() -> Message:
+            nonlocal bytes_received
+            message = await receive()
+            if message["type"] == "http.request":
+                body = message.get("body", b"")
+                bytes_received += len(body)
+                if bytes_received > self.max_body_bytes:
+                    raise _RequestBodyTooLargeError()
+            return message
+
+        async def tracked_send(message: Message) -> None:
+            nonlocal response_started
+            if message["type"] == "http.response.start":
+                response_started = True
+            await send(message)
+
+        try:
+            await self.app(scope, bounded_receive, tracked_send)
+        except _RequestBodyTooLargeError:
+            if not response_started:
+                response = JSONResponse(
+                    status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                    content=ErrorResponse(
+                        detail=ErrorDetail(
+                            code="PAYLOAD_TOO_LARGE",
+                            message="Request body exceeds maximum allowed upload limit.",
+                        )
+                    ).model_dump(),
+                )
+                await response(scope, receive, send)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -88,9 +193,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 content=payload.model_dump(),
             )
 
-        # Classifier integration is not implemented in Checkpoint 1; file existence
-        # at MODEL_PATH does not establish a valid, loaded inference model.
+        # Classifier integration is not implemented yet; file existence at
+        # MODEL_PATH does not establish a valid, loaded inference model.
         return HealthResponse(status="ok", model_available=False)
+
+    application.include_router(analysis_router, prefix=API_V1_PREFIX)
+    application.include_router(history_router, prefix=API_V1_PREFIX)
+    application.add_middleware(
+        BoundedUploadMiddleware,
+        max_upload_bytes=resolved_settings.max_upload_bytes,
+    )
 
     return application
 

@@ -362,3 +362,145 @@ def test_not_evaluated_and_error_prediction_states_and_model_provenance(
     with pytest.raises(IntegrityError):
         db_session.commit()
     db_session.rollback()
+
+
+def test_transaction_atomicity_rolls_back_new_sample_when_analysis_fails(
+    temp_db_path: Path,
+) -> None:
+    from sqlalchemy import select
+
+    from backend.database import crud
+    from backend.database.connection import init_db
+
+    engine = create_db_engine(temp_db_path)
+    init_db(engine)
+    factory = create_session_factory(engine)
+
+    try:
+        with factory() as session:
+            try:
+                crud.get_or_create_sample(
+                    session,
+                    sha256=_sample_sha256("9"),
+                    file_size=1024,
+                    architecture="PE32",
+                )
+                # Force an integrity failure after inserting the new Sample.
+                crud.create_analysis(
+                    session,
+                    sample_id=999999,  # non-existent FK
+                    filename="broken.exe",
+                    headers={},
+                    sections=[],
+                    imports=[],
+                    feature_vector={},
+                    feature_schema_version="pe-v1",
+                    image_png=None,
+                    duration_ms=1.0,
+                )
+                session.commit()
+            except IntegrityError:
+                session.rollback()
+
+        with factory() as fresh_session:
+            samples = fresh_session.scalars(select(Sample)).all()
+            analyses = fresh_session.scalars(select(Analysis)).all()
+            assert samples == []
+            assert analyses == []
+    finally:
+        engine.dispose()
+
+
+def test_existing_sample_preserved_when_subsequent_analysis_fails(
+    temp_db_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sqlalchemy import select
+
+    from backend.database import crud
+    from backend.database.connection import init_db
+    from backend.modules.pipeline import run_analysis_pipeline
+    from tests.pe_fixtures import build_synthetic_pe
+
+    pe_bytes = build_synthetic_pe()
+    engine = create_db_engine(temp_db_path)
+    init_db(engine)
+    factory = create_session_factory(engine)
+
+    try:
+        with factory() as session_1:
+            ok_res = run_analysis_pipeline(session_1, raw_bytes=pe_bytes, filename="ok.exe")
+            assert ok_res.duplicate is False
+
+        # Force an IntegrityError inside the DB transaction after get_or_create_sample
+        # has reused the existing Sample.
+        def _failing_create_analysis(*_args: object, **_kwargs: object) -> Analysis:
+            raise IntegrityError("simulated analysis constraint failure", params=None, orig=Exception())
+
+        monkeypatch.setattr(crud, "create_analysis", _failing_create_analysis)
+
+        with factory() as session_2, pytest.raises(IntegrityError):
+            run_analysis_pipeline(
+                session_2,
+                raw_bytes=pe_bytes,
+                filename="fail_in_tx.exe",
+            )
+
+        with factory() as fresh_session:
+            samples = fresh_session.scalars(select(Sample)).all()
+            analyses = fresh_session.scalars(select(Analysis)).all()
+            assert len(samples) == 1
+            assert len(analyses) == 1
+            assert analyses[0].filename == "ok.exe"
+    finally:
+        engine.dispose()
+
+
+def test_concurrent_duplicate_submissions_reuse_sample_safely(
+    temp_db_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from sqlalchemy import select
+
+    from backend.database import crud
+    from backend.database.connection import init_db
+    from backend.modules.pipeline import run_analysis_pipeline
+    from tests.pe_fixtures import build_synthetic_pe
+
+    pe_bytes = build_synthetic_pe()
+    engine = create_db_engine(temp_db_path)
+    init_db(engine)
+    factory = create_session_factory(engine)
+
+    barrier = threading.Barrier(2, timeout=5.0)
+    orig_get_or_create = crud.get_or_create_sample
+
+    def _synchronized_get_or_create(
+        session: Session, **kwargs: object
+    ) -> tuple[Sample, bool]:
+        barrier.wait()
+        return orig_get_or_create(session, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(crud, "get_or_create_sample", _synchronized_get_or_create)
+
+    def _worker(name: str) -> tuple[int, bool]:
+        with factory() as session:
+            res = run_analysis_pipeline(session, raw_bytes=pe_bytes, filename=name)
+            return res.sample.id, res.duplicate
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f1 = pool.submit(_worker, "c1.exe")
+            f2 = pool.submit(_worker, "c2.exe")
+            (s1, dup1), (s2, dup2) = f1.result(), f2.result()
+
+        assert s1 == s2
+        assert {dup1, dup2} == {False, True}
+        with factory() as fresh_session:
+            assert len(fresh_session.scalars(select(Sample)).all()) == 1
+            assert len(fresh_session.scalars(select(Analysis)).all()) == 2
+    finally:
+        engine.dispose()
