@@ -11,6 +11,7 @@ import pefile
 PE32_MAGIC = 0x10B
 PE32_PLUS_MAGIC = 0x20B
 MAX_SECTIONS = 256
+MAX_CUMULATIVE_SECTION_BYTES = 32 * 1024 * 1024  # 32 MiB cumulative section budget
 MAX_REPEATED_SYMBOL = 120
 MAX_SYMBOL_EXPORTS = 8192
 
@@ -122,6 +123,7 @@ def validate_and_open_pe(data: bytes) -> ValidatedPE:
         if len(pe.sections) != declared_sections:
             raise PEValidationError("MALFORMED_PE", "PE section table is truncated.")
 
+        cumulative_raw_bytes = 0
         for section in pe.sections:
             raw_size = int(section.SizeOfRawData)
             raw_offset = int(section.PointerToRawData)
@@ -130,6 +132,13 @@ def validate_and_open_pe(data: bytes) -> ValidatedPE:
                 raise PEValidationError("MALFORMED_PE", "Negative section size encountered.")
             if raw_size > 0 and (raw_offset < 0 or raw_offset + raw_size > file_size):
                 raise PEValidationError("MALFORMED_PE", "PE section raw data exceeds file bounds.")
+            cumulative_raw_bytes += raw_size
+            if cumulative_raw_bytes > MAX_CUMULATIVE_SECTION_BYTES:
+                raise PEValidationError(
+                    "MALFORMED_PE",
+                    "Cumulative section raw size exceeds processing budget "
+                    f"of {MAX_CUMULATIVE_SECTION_BYTES} bytes.",
+                )
 
         return ValidatedPE(
             pe=pe,

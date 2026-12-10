@@ -32,6 +32,7 @@ class Settings(BaseModel):
         default_factory=lambda: _resolve_project_path("storage/analyses.sqlite3")
     )
     max_upload_bytes: int = Field(default=DEFAULT_MAX_UPLOAD_BYTES, gt=0)
+    max_concurrent_analyses: int = Field(default=2, ge=1, le=16)
     model_path: Path = Field(
         default_factory=lambda: _resolve_project_path("model_artifacts/lightgbm.txt")
     )
@@ -56,6 +57,7 @@ def get_settings() -> Settings:
         "API_BASE_URL": "api_base_url",
         "DATABASE_PATH": "database_path",
         "MAX_UPLOAD_BYTES": "max_upload_bytes",
+        "MAX_CONCURRENT_ANALYSES": "max_concurrent_analyses",
         "MODEL_PATH": "model_path",
     }
     for env_key, field_name in env_mapping.items():

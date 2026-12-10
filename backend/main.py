@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Annotated
@@ -142,6 +143,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             app_instance.state.settings = resolved_settings
             app_instance.state.engine = engine
             app_instance.state.session_factory = session_factory
+            app_instance.state.analysis_semaphore = threading.BoundedSemaphore(
+                resolved_settings.max_concurrent_analyses
+            )
 
             yield
         finally:

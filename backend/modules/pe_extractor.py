@@ -18,6 +18,7 @@ FEATURE_SCHEMA_VERSION = "pe-v1"
 CATEGORY_MAP_VERSION = "pe-api-v1"
 
 MAX_IMPORT_ENTRIES = 10_000
+MAX_IMPORT_DIRECTORY_BYTES = 1024 * 1024  # 1 MiB declared import directory bound
 
 _IMAGE_SCN_MEM_EXECUTE = 0x20000000
 _IMAGE_SCN_MEM_READ = 0x40000000
@@ -262,10 +263,15 @@ def _parse_normal_imports(
     if import_rva == 0 and import_size == 0:
         return []
 
-    if import_rva == 0 or import_size < 20 or import_rva >= image_size:
+    if import_rva == 0 or import_size < 20 or import_size > MAX_IMPORT_DIRECTORY_BYTES:
         raise PEExtractionError(
             "MALFORMED_PE",
             "Declared normal import directory RVA or size is malformed.",
+        )
+    if import_rva >= image_size or import_rva + import_size > image_size:
+        raise PEExtractionError(
+            "MALFORMED_PE",
+            "Declared normal import directory exceeds image bounds.",
         )
 
     try:
@@ -293,7 +299,8 @@ def _parse_normal_imports(
 
     new_warnings = pe.get_warnings()[warnings_before:]
     for warning in new_warnings:
-        if "import" in warning.lower():
+        lowered = warning.lower()
+        if any(kw in lowered for kw in ("import", "repeated symbol", "thunk")):
             raise PEExtractionError(
                 "MALFORMED_PE",
                 f"Normal import directory parsing failed: {warning}",
@@ -388,6 +395,7 @@ def extract_pe_features(raw_bytes: bytes) -> PEExtractionResult:
 
         sections_evidence: list[dict[str, Any]] = []
         nonempty_entropies: list[float] = []
+        entropy_cache: dict[tuple[int, int], float] = {}
         readable_count = 0
         writable_count = 0
         executable_count = 0
@@ -421,8 +429,13 @@ def extract_pe_features(raw_bytes: bytes) -> PEExtractionResult:
             if raw_size == 0:
                 entropy = None
             else:
-                section_bytes = raw_bytes[raw_offset : raw_offset + raw_size]
-                entropy = calculate_shannon_entropy(section_bytes)
+                slice_key = (raw_offset, raw_size)
+                if slice_key in entropy_cache:
+                    entropy = entropy_cache[slice_key]
+                else:
+                    section_bytes = raw_bytes[raw_offset : raw_offset + raw_size]
+                    entropy = calculate_shannon_entropy(section_bytes)
+                    entropy_cache[slice_key] = entropy
                 nonempty_entropies.append(entropy)
 
             sections_evidence.append(

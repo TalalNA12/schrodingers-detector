@@ -160,7 +160,9 @@ def _read_bounded_bytes(file_path: Path, *, max_bytes: int, missing_code: str, l
             f"{label} size is empty or exceeds maximum bound of {max_bytes} bytes.",
         )
 
-    raw = file_path.read_bytes()
+    # Read at most max_bytes + 1 so a file growing after stat() cannot cause unbounded allocation.
+    with file_path.open("rb") as handle:
+        raw = handle.read(max_bytes + 1)
     if len(raw) == 0 or len(raw) > max_bytes:
         raise ModelIntegrityError(
             "MODEL_SIZE_INVALID",
