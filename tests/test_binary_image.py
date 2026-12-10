@@ -119,6 +119,12 @@ def test_invalid_values_and_bounds_raise_value_error() -> None:
     with pytest.raises(ValueError, match="width"):
         convert_to_grayscale_png(b"\x01\x02", width=0)
 
+    with pytest.raises(ValueError, match="width"):
+        bytes_to_grayscale_array(b"\x01\x02", width=True)  # type: ignore[arg-type]
+
+    with pytest.raises(ValueError, match="max_input_bytes"):
+        bytes_to_grayscale_array(b"\x01\x02", max_input_bytes=True)  # type: ignore[arg-type]
+
     with pytest.raises(ValueError, match="output_size"):
         convert_to_grayscale_png(b"\x01\x02", output_size=(0, 128))
 

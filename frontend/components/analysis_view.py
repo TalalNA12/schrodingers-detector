@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import re
 from typing import Any
 
@@ -46,7 +47,15 @@ IMPORT_CATEGORIES: tuple[str, ...] = (
 
 HIGH_ENTROPY_THRESHOLD: float = 7.0
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
-_MARKDOWN_ESCAPE_RE = re.compile(r"([\\`*{}\[\]()#+\-!$|~<>])")
+_MARKDOWN_ESCAPE_RE = re.compile(r"([\\`*{}\[\]()#+\-!$|~<>_])")
+
+
+def _sanitize_inline_code(value: Any, *, fallback: str = "unknown") -> str:
+    """Clean untrusted text for safe inline Markdown backtick spans without backslashes."""
+    if value is None:
+        return fallback
+    cleaned = _CONTROL_CHARS_RE.sub("", str(value)).replace("`", "").strip()
+    return cleaned or fallback
 
 
 def sanitize_display_text(value: Any, *, fallback: str = "unnamed.bin") -> str:
@@ -173,7 +182,9 @@ def build_entropy_chart(sections: list[dict[str, Any]]) -> go.Figure | None:
         entropy_val = sec.get("entropy")
         if isinstance(entropy_val, (int, float)) and not isinstance(entropy_val, bool):
             val = float(entropy_val)
-            raw_name = str(sec.get("name") or f"section_{idx}")
+            raw_name = html.escape(
+                _CONTROL_CHARS_RE.sub("", str(sec.get("name") or f"section_{idx}"))
+            )
             labels.append(f"{raw_name} (#{idx + 1})")
             values.append(val)
             colors.append("#d62728" if val > HIGH_ENTROPY_THRESHOLD else "#1f77b4")
@@ -247,9 +258,12 @@ def _render_prediction_banner(prediction: dict[str, Any]) -> None:
         return
 
     if status == "complete":
-        verdict = escape_markdown(str(prediction.get("verdict") or "unknown"))
+        verdict = _sanitize_inline_code(prediction.get("verdict"), fallback="unknown")
         score = prediction.get("ransomware_score")
-        model_version = escape_markdown(str(prediction.get("model_version") or "unknown"))
+        model_version = _sanitize_inline_code(
+            prediction.get("model_version"),
+            fallback="unknown",
+        )
         if isinstance(score, (int, float)) and not isinstance(score, bool):
             score_text = f"{float(score):.4f}"
         else:
@@ -261,7 +275,7 @@ def _render_prediction_banner(prediction: dict[str, Any]) -> None:
         return
 
     st.info(
-        f"Ransomware Classification: `{escape_markdown(status)}` — No verdict reported."
+        f"Ransomware Classification: `{_sanitize_inline_code(status)}` — No verdict reported."
     )
 
 

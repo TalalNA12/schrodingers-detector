@@ -25,9 +25,9 @@ def bytes_to_grayscale_array(
     """Arrange raw executable bytes row-major into a zero-padded 2D uint8 array."""
     if not isinstance(raw_bytes, (bytes, bytearray)):
         raise TypeError("raw_bytes must be bytes or bytearray.")
-    if width <= 0:
+    if isinstance(width, bool) or not isinstance(width, int) or width <= 0:
         raise ValueError("width must be a positive integer.")
-    if max_input_bytes <= 0:
+    if isinstance(max_input_bytes, bool) or not isinstance(max_input_bytes, int) or max_input_bytes <= 0:
         raise ValueError("max_input_bytes must be a positive integer.")
 
     total_bytes = len(raw_bytes)

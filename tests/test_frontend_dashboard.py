@@ -240,11 +240,18 @@ def test_sanitize_display_text_and_escape_markdown() -> None:
     assert sanitize_display_text("..") == "unnamed.bin"
     assert sanitize_display_text(None) == "unnamed.bin"
 
-    escaped = escape_markdown("[click](http://evil)`code`$x$<b>")
+    escaped = escape_markdown("[click](http://evil)`code`$x$<b>_evil_")
     assert "\\[click\\]" in escaped
     assert "\\`code\\`" in escaped
     assert "\\$x\\$" in escaped
     assert "\\<b\\>" in escaped
+    assert "\\_evil\\_" in escaped
+
+    fig = build_entropy_chart(
+        [{"name": "<b>.x\x00</b>", "entropy": 6.0}]
+    )
+    assert fig is not None
+    assert fig.data[0].x[0] == "&lt;b&gt;.x&lt;/b&gt; (#1)"
 
 
 def test_execute_pe_submission_success_error_cleanup_and_image_fallback() -> None:
@@ -398,3 +405,19 @@ def test_dashboard_handles_unknown_prediction_status_and_bool_numbers(
 
     assert not app.exception
     assert any("unknown_status" in info.value for info in app.info)
+
+    # Complete prediction model_version inside inline code spans should not gain backslashes.
+    payload["prediction"] = {
+        "status": "complete",
+        "verdict": "benign",
+        "ransomware_score": 0.1234,
+        "model_version": "lgbm-pe-v1:1.0",
+    }
+    complete_app = AppTest.from_file(str(_APP_PATH))
+    complete_app.session_state["active_view"] = "Analyze Sample"
+    complete_app.session_state["latest_analysis"] = payload
+    complete_app.session_state["latest_analysis_image"] = None
+    complete_app.run(timeout=10)
+
+    assert not complete_app.exception
+    assert any("`lgbm-pe-v1:1.0`" in warn.value for warn in complete_app.warning)

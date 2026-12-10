@@ -88,14 +88,32 @@ def test_frontend_config_defaults_and_env_overrides(monkeypatch: pytest.MonkeyPa
     assert custom_cfg.timeout_seconds == 12.5
     assert custom_cfg.analysis_timeout_seconds == 45.0
 
-    monkeypatch.setenv("API_BASE_URL", "ftp://invalid")
-    with pytest.raises(ValueError, match="API_BASE_URL"):
-        get_frontend_config()
+    monkeypatch.setenv("API_BASE_URL", "http://localhost:8000/api/v1/")
+    assert get_frontend_config().api_base_url == "http://localhost:8000/api/v1"
+
+    monkeypatch.setenv("API_BASE_URL", "http://[::1]:8000/api/v1")
+    assert get_frontend_config().api_base_url == "http://[::1]:8000/api/v1"
+
+    for bad_url in ("ftp://invalid", "https://example.com/api/v1", "http://:8000"):
+        monkeypatch.setenv("API_BASE_URL", bad_url)
+        with pytest.raises(ValueError, match="API_BASE_URL"):
+            get_frontend_config()
 
     monkeypatch.setenv("API_BASE_URL", DEFAULT_API_BASE_URL)
+    for bad_timeout in ("nan", "inf", "-inf", "0"):
+        monkeypatch.setenv("API_TIMEOUT_SECONDS", bad_timeout)
+        with pytest.raises(ValueError, match="API_TIMEOUT_SECONDS"):
+            get_frontend_config()
+    monkeypatch.delenv("API_TIMEOUT_SECONDS", raising=False)
+
     monkeypatch.setenv("MAX_UPLOAD_BYTES", "-5")
     with pytest.raises(ValueError, match="MAX_UPLOAD_BYTES"):
         get_frontend_config()
+
+
+def test_default_api_client_session_disables_env_proxies() -> None:
+    default_client = DetectorAPIClient(FrontendConfig())
+    assert default_client._session.trust_env is False
 
 
 def test_api_client_covers_all_ten_contract_endpoints() -> None:
@@ -290,3 +308,8 @@ def test_streamlit_app_smoke_connected_and_offline(monkeypatch: pytest.MonkeyPat
     offline_app = AppTest.from_file(str(_FRONTEND_DIR / "app.py")).run(timeout=10)
     assert not offline_app.exception
     assert any("Backend Unavailable" in elem.value for elem in offline_app.sidebar.error)
+
+    monkeypatch.setenv("API_BASE_URL", "https://example.com/api/v1")
+    bad_cfg_app = AppTest.from_file(str(_FRONTEND_DIR / "app.py")).run(timeout=10)
+    assert not bad_cfg_app.exception
+    assert any("Invalid frontend configuration" in err.value for err in bad_cfg_app.error)

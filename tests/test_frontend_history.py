@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from streamlit.testing.v1 import AppTest
 
 from frontend.api_client import DetectorAPIClient
+from frontend.components.analysis_view import escape_markdown
 from frontend.components.history_view import (
     build_history_dataframe,
     execute_delete_analysis,
@@ -276,7 +277,7 @@ def test_streamlit_history_view_renders_empty_and_populated_states(
     populated_app.run(timeout=10)
 
     assert not populated_app.exception
-    assert any("history_ui_test.exe" in sub.value for sub in populated_app.subheader)
+    assert any(escape_markdown("history_ui_test.exe") in sub.value for sub in populated_app.subheader)
     assert any("Persisted analyst observation" in txt.value for txt in populated_app.text)
     assert any(btn.label == "Prepare JSON Report" for btn in populated_app.button)
     assert any("Confirm permanent deletion" in cb.label for cb in populated_app.checkbox)
@@ -306,7 +307,7 @@ def test_streamlit_history_interactive_report_prepare_and_delete_rerun(
     app.run(timeout=10)
     assert not app.exception
     # Newest first: second_sample.exe is selected initially.
-    assert any("second_sample.exe" in sub.value for sub in app.subheader)
+    assert any(escape_markdown("second_sample.exe") in sub.value for sub in app.subheader)
 
     # Click "Prepare JSON Report"
     prep_btn = next(b for b in app.button if b.label == "Prepare JSON Report")
@@ -334,7 +335,7 @@ def test_streamlit_history_interactive_report_prepare_and_delete_rerun(
     assert listing["total"] == 1
     assert [item["id"] for item in listing["items"]] == [first_id]
     assert any("were deleted" in s.value for s in app.success)
-    assert any("first_sample.exe" in sub.value for sub in app.subheader)
+    assert any(escape_markdown("first_sample.exe") in sub.value for sub in app.subheader)
 
 
 def _init_client_with_adapter(

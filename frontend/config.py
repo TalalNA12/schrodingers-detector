@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 DEFAULT_API_BASE_URL: str = "http://127.0.0.1:8000/api/v1"
 DEFAULT_MAX_UPLOAD_BYTES: int = 10 * 1024 * 1024  # 10 MiB
 DEFAULT_TIMEOUT_SECONDS: float = 30.0
 DEFAULT_ANALYSIS_TIMEOUT_SECONDS: float = 60.0
+_LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,17 +42,27 @@ def _parse_positive_float(raw_value: str | None, *, default: float, name: str) -
     try:
         parsed = float(raw_value.strip())
     except ValueError as exc:
-        raise ValueError(f"{name} must be a positive number.") from exc
-    if parsed <= 0:
-        raise ValueError(f"{name} must be a positive number.")
+        raise ValueError(f"{name} must be a positive finite number.") from exc
+    if not math.isfinite(parsed) or parsed <= 0:
+        raise ValueError(f"{name} must be a positive finite number.")
     return parsed
 
 
 def get_frontend_config() -> FrontendConfig:
     """Load validated frontend settings from environment variables."""
     raw_url = os.environ.get("API_BASE_URL", DEFAULT_API_BASE_URL).strip().rstrip("/")
-    if not raw_url or not raw_url.startswith(("http://", "https://")):
-        raise ValueError("API_BASE_URL must start with 'http://' or 'https://'.")
+    parsed_url = urlsplit(raw_url)
+    hostname = (parsed_url.hostname or "").lower()
+    if (
+        not raw_url
+        or parsed_url.scheme not in {"http", "https"}
+        or not parsed_url.netloc
+        or hostname not in _LOOPBACK_HOSTS
+    ):
+        raise ValueError(
+            "API_BASE_URL must be an http:// or https:// URL targeting a loopback host "
+            "(127.0.0.1, localhost, or ::1)."
+        )
 
     max_upload_bytes = _parse_positive_int(
         os.environ.get("MAX_UPLOAD_BYTES"),

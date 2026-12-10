@@ -48,7 +48,12 @@ def main() -> None:
     )
     _init_session_state()
 
-    config = get_frontend_config()
+    try:
+        config = get_frontend_config()
+    except ValueError as exc:
+        st.error(f"Invalid frontend configuration: {exc}")
+        return
+
     client = DetectorAPIClient(config)
 
     selected_view, health_payload, health_error = render_sidebar(

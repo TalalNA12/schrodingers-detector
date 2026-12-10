@@ -123,7 +123,13 @@ class DetectorAPIClient:
         session: requests.Session | None = None,
     ) -> None:
         self.config = config or get_frontend_config()
-        self._session = session if session is not None else requests.Session()
+        if session is not None:
+            self._session = session
+        else:
+            default_session = requests.Session()
+            # Never inherit HTTP_PROXY/HTTPS_PROXY for local loopback PE uploads.
+            default_session.trust_env = False
+            self._session = default_session
         self._base_url = self.config.api_base_url.rstrip("/")
 
     def _url(self, path: str) -> str:

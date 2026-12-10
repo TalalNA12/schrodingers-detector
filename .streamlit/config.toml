@@ -5,3 +5,6 @@ maxUploadSize = 10
 
 [browser]
 gatherUsageStats = false
+
+[client]
+showErrorDetails = "none"
