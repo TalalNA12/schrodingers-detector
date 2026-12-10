@@ -110,41 +110,41 @@ At the end of every subsequent implementation assignment, newly discovered secur
 
 ### SEC-09: HTTP request-level upload size enforcement
 - **ID**: `SEC-09`
-- **Affected Component**: Future `backend/api/` upload route (Checkpoint 4)
-- **Description**: `MAX_UPLOAD_BYTES` (10 MiB) is currently enforced in `ingest_bytes()` only after bytes are in memory; HTTP request-level streaming enforcement during receipt is not yet implemented.
+- **Affected Component**: `backend/main.py` (`BoundedUploadMiddleware`), `backend/api/analysis.py`
+- **Description**: `BoundedUploadMiddleware` enforces `MAX_UPLOAD_BYTES + 64 KiB` (`MULTIPART_OVERHEAD_BYTES`) on `POST /api/v1/analyses` both via `Content-Length` pre-check and a streaming `receive()` byte counter (without trusting `Content-Length`), and `create_analysis_endpoint` enforces `MAX_UPLOAD_BYTES` during `UploadFile.read()` and `request.form(max_files=1, max_fields=0, max_part_size=...)`. Independent security review under real server/proxy conditions remains pending.
 - **Risk and Priority**: High / High
-- **Current Status**: `Planned`
-- **Required Remediation**: Enforce `MAX_UPLOAD_BYTES` while streaming multipart upload chunks in the FastAPI endpoint and abort oversized requests with `413` before buffering the entire body.
-- **Verification and Acceptance Criteria**: API integration test sends an oversized multipart stream and receives `413` without buffering the full payload.
-- **Relevant Checkpoint**: Checkpoint 4 (API & Upload Integration)
-- **Evidence of Completion**: Pending.
+- **Current Status**: `Partially Implemented`
+- **Required Remediation**: Independently verify chunked/slowloris upload abort behavior under Uvicorn and any reverse proxy before processing untrusted samples.
+- **Verification and Acceptance Criteria**: Independent test confirms oversized chunked/streamed uploads abort with `413` before buffering the full payload.
+- **Relevant Checkpoint**: Checkpoint 4 (initial) / Pre-Malware Hardening (independent verification)
+- **Evidence of Completion**: `test_oversized_upload_and_streaming_body_limit_without_content_length` in `tests/test_analysis_api.py`.
 
 ### SEC-10: Multipart temporary-file and buffering security review
 - **ID**: `SEC-10`
-- **Affected Component**: Future `backend/api/` upload route, Starlette `python-multipart` configuration
-- **Description**: Starlette/FastAPI `UploadFile` may spool uploads larger than its internal threshold to OS temporary files. Spooling behavior and cleanup have not yet been reviewed for malicious binaries.
+- **Affected Component**: `backend/api/analysis.py`, Starlette `MultiPartParser` (`python-multipart`)
+- **Description**: Inspected Starlette `1.10.0` `MultiPartParser.spool_max_size` (`1048576` bytes / 1 MiB) and `MultiPartParser.parse()`. Uploads larger than 1 MiB (up to 10 MiB) spool to an OS temporary file via `SpooledTemporaryFile`. `MultiPartParser.parse()` closes `_files_to_close_on_error` on `BaseException` (including `ClientDisconnect`, `FormParserError`, and middleware `_RequestBodyTooLargeError`), and `create_analysis_endpoint` closes `FormData` once via `await form.close()` in `finally`. However, OS temp-directory ACLs and process-crash cleanup remain unhardened for live malware.
 - **Risk and Priority**: High / High (Pre-Malware Blocker)
-- **Current Status**: `Planned`
-- **Required Remediation**: Review `python-multipart` / `UploadFile` spooling thresholds, temporary directory permissions, and deterministic file-handle/temp-file cleanup on both success and error paths.
-- **Verification and Acceptance Criteria**: Documented buffering review and automated test confirming zero leftover temporary files after valid and failed uploads.
-- **Relevant Checkpoint**: Checkpoint 4 / Pre-Malware Hardening
-- **Evidence of Completion**: Pending.
+- **Current Status**: `Partially Implemented`
+- **Required Remediation**: Configure dedicated restricted temp-directory ACLs or in-memory/isolated-worker spooling and verify deterministic cleanup on abrupt process crash before handling real malware.
+- **Verification and Acceptance Criteria**: Documented buffering review and automated test confirming zero leftover temporary files after valid, failed, and crashed uploads.
+- **Relevant Checkpoint**: Checkpoint 4 (initial) / Pre-Malware Hardening
+- **Evidence of Completion**: Starlette `MultiPartParser` inspection (`spool_max_size=1048576`, `_files_to_close_on_error`), single `form.close()` path in `backend/api/analysis.py`, and multipart cleanup tests in `tests/test_analysis_api.py`.
 
 ### SEC-11: Raw executable retention and cleanup verification
 - **ID**: `SEC-11`
-- **Affected Component**: `backend/modules/ingestion.py`, future `backend/modules/pipeline.py`, `backend/database/models.py`
-- **Description**: `ingest_bytes()` operates in memory without disk writes, and the `analyses` table has no raw payload column, but end-to-end upload-to-persistence cleanup has not yet been implemented or verified.
+- **Affected Component**: `backend/modules/ingestion.py`, `backend/modules/pipeline.py`, `backend/api/analysis.py`, `backend/database/models.py`
+- **Description**: `ingest_bytes()` and `run_analysis_pipeline()` process bytes in memory without disk writes, `analyses` has no raw payload column, `build_json_report()` excludes raw/image bytes, and `UploadFile`/`FormData` are closed in `finally`. Temp-file cleanup under Starlette >1 MiB spooling during abrupt process termination remains unverified.
 - **Risk and Priority**: High / High
 - **Current Status**: `Partially Implemented`
-- **Required Remediation**: Verify in end-to-end API tests that raw executable bytes are never written to `storage/`, `data/`, or temp directories, and are dereferenced immediately after analysis.
-- **Verification and Acceptance Criteria**: End-to-end upload test confirms no raw binary artifacts exist on disk or in SQLite after analysis completion or failure.
-- **Relevant Checkpoint**: Checkpoint 4 / Checkpoint 5
-- **Evidence of Completion**: Unit test `test_ingestion_does_not_persist_raw_executable_to_disk` in `tests/test_ingestion.py`.
+- **Required Remediation**: Verify in an isolated lab that no raw binary artifacts or uncleaned spooled temp files persist on disk after normal, error, or interrupted requests.
+- **Verification and Acceptance Criteria**: End-to-end upload test confirms no raw binary artifacts exist on disk or in SQLite after analysis completion, failure, or worker crash.
+- **Relevant Checkpoint**: Checkpoint 4–5 (initial) / Pre-Malware Hardening
+- **Evidence of Completion**: `test_ingestion_does_not_persist_raw_executable_to_disk` (`tests/test_ingestion.py`) and `test_upload_valid_pe_returns_201_with_actual_evidence_and_persists` (`tests/test_analysis_api.py`).
 
 ### SEC-12: Concurrent analysis resource limits
 - **ID**: `SEC-12`
-- **Affected Component**: `backend/main.py`, future `backend/modules/pipeline.py`
-- **Description**: FastAPI/Uvicorn has no concurrency semaphore or queue limit on simultaneous PE analyses, allowing concurrent requests to multiply memory and CPU usage.
+- **Affected Component**: `backend/main.py`, `backend/api/analysis.py`, `backend/modules/pipeline.py`
+- **Description**: `create_analysis_endpoint` offloads synchronous PE parsing and DB persistence to Starlette's worker threadpool (`run_in_threadpool`) for event-loop responsiveness (not malware containment), and has no concurrency semaphore or queue limit on simultaneous PE analyses.
 - **Risk and Priority**: Medium / Medium
 - **Current Status**: `Planned`
 - **Required Remediation**: Bound concurrent analysis executions (e.g., semaphore or bounded worker pool) and return controlled `503` backpressure if saturated.
@@ -210,7 +210,7 @@ At the end of every subsequent implementation assignment, newly discovered secur
 ### SEC-18: Worker failure, timeout and recovery testing
 - **ID**: `SEC-18`
 - **Affected Component**: Future isolated worker runner & `backend/modules/pipeline.py`
-- **Description**: Recovery behavior when a parser worker crashes, times out, or is killed by OOM has not been implemented or tested.
+- **Description**: `run_analysis_pipeline()` rolls back the SQLAlchemy transaction on in-process extraction/image errors, but recovery behavior when an isolated parser worker crashes, times out, or is killed by OOM has not been implemented or tested.
 - **Risk and Priority**: Medium / Medium
 - **Current Status**: `Planned`
 - **Required Remediation**: Implement deterministic cleanup and error translation on worker failure/timeout, ensuring no partial DB commits or orphaned processes remain.
