@@ -28,8 +28,8 @@ At the end of every subsequent implementation assignment, newly discovered secur
 - **Current Status**: `Planned`
 - **Required Remediation**: Execute untrusted PE parsing inside a dedicated, short-lived worker subprocess with no shared mutable state and no network/filesystem privileges.
 - **Verification and Acceptance Criteria**: Confirm PE parsing runs in a separate OS process; verify worker crash does not terminate the FastAPI process and returns a sanitized `422`/`500` error.
-- **Relevant Checkpoint**: Pre-Malware Hardening (post-FYP-I core)
-- **Evidence of Completion**: Pending.
+- **Relevant Checkpoint**: Pre-Malware Hardening (design proposal documented in [docs/worker_isolation.md](worker_isolation.md))
+- **Evidence of Completion**: Architecture design proposal only in `docs/worker_isolation.md`; process isolation not yet implemented.
 
 ### SEC-02: Hard CPU and wall-clock processing limits
 - **ID**: `SEC-02`
@@ -67,46 +67,46 @@ At the end of every subsequent implementation assignment, newly discovered secur
 ### SEC-05: Complete malformed import-directory validation
 - **ID**: `SEC-05`
 - **Affected Component**: `backend/modules/pe_extractor.py`
-- **Description**: `pefile` can emit warnings or skip descriptors silently when parsing malformed import tables. Partial validation exists (`_parse_normal_imports` checks `pe.get_warnings()`, empty descriptors, invalid DLL names), but edge cases in malformed thunk chains or bound/delay descriptors require ongoing verification.
+- **Description**: `pefile` can emit warnings or skip descriptors silently when parsing malformed import tables. Partial validation exists (`_parse_normal_imports` checks `pe.get_warnings()` for `import`, `repeated symbol`, and `thunk` keywords, `import_size` bounds, `import_rva + import_size <= image_size`, empty descriptors, invalid DLL names), but edge cases in malformed thunk chains or bound/delay descriptors require ongoing verification.
 - **Risk and Priority**: Medium / High
 - **Current Status**: `Partially Implemented`
 - **Required Remediation**: Audit all `pefile` import-parsing warning paths and ensure every malformed or truncated import structure raises `PEExtractionError` rather than producing partial/zeroed vectors.
 - **Verification and Acceptance Criteria**: Regression and fuzz tests covering malformed descriptors, corrupted thunks, and truncated import name entries all fail closed with `PEExtractionError`.
-- **Relevant Checkpoint**: Checkpoints 2–3 (initial) / Pre-Malware Hardening (complete)
-- **Evidence of Completion**: Partial unit tests in `tests/test_pe_extractor.py` (`test_malformed_import_directory_rva_is_rejected_not_zeroed`, `test_malformed_import_thunks_raises_extraction_error_instead_of_zeroing`).
+- **Relevant Checkpoint**: Checkpoints 2–3 / Security Hardening Pass (initial) / Pre-Malware Hardening (complete)
+- **Evidence of Completion**: Unit tests in `tests/test_pe_extractor.py` and `tests/test_security_hardening.py` (`test_declared_import_directory_exceeding_image_or_size_limit_rejected`).
 
 ### SEC-06: File-backed import-directory boundary validation
 - **ID**: `SEC-06`
 - **Affected Component**: `backend/modules/pe_extractor.py`
-- **Description**: The import directory header offset is checked (`import_offset + 20 <= file_size`), but individual thunk arrays and `IMAGE_IMPORT_BY_NAME` strings referenced across RVAs still rely on `pefile`'s internal RVA mapping bounds.
+- **Description**: The import directory header offset (`import_offset + 20 <= file_size`) and `import_rva + import_size <= image_size` are checked, but individual thunk arrays and `IMAGE_IMPORT_BY_NAME` strings referenced across RVAs still rely on `pefile`'s internal RVA mapping bounds.
 - **Risk and Priority**: Medium / Medium
 - **Current Status**: `Partially Implemented`
 - **Required Remediation**: Verify file-backed bounds across import descriptors, thunk tables, and name strings, rejecting out-of-file or unmapped references deterministically.
 - **Verification and Acceptance Criteria**: Tests with out-of-bounds thunk RVAs and truncated name strings consistently raise `PEExtractionError`.
-- **Relevant Checkpoint**: Checkpoints 2–3 (initial) / Pre-Malware Hardening (complete)
+- **Relevant Checkpoint**: Checkpoints 2–3 / Security Hardening Pass (initial) / Pre-Malware Hardening (complete)
 - **Evidence of Completion**: Partial check in `_parse_normal_imports` (`backend/modules/pe_extractor.py`).
 
 ### SEC-07: Import parsing workload limits
 - **ID**: `SEC-07`
 - **Affected Component**: `backend/modules/_pe_validation.py`, `backend/modules/pe_extractor.py`
-- **Description**: `MAX_IMPORT_ENTRIES = 10_000` and `max_repeated_symbol = 120` bound output/repetition, but `MAX_IMPORT_ENTRIES` is checked while iterating `pefile`'s already-parsed `DIRECTORY_ENTRY_IMPORT` rather than before `pefile` allocates import structures.
+- **Description**: `MAX_IMPORT_DIRECTORY_BYTES = 1 MiB` bounds declared import directory size pre-parse, `max_repeated_symbol = 120` bounds repeated symbol checks, and `MAX_IMPORT_ENTRIES = 10_000` caps extracted entries. However, the declared directory limit is not a hard limit on all `pefile` internal allocations or CPU time because `pefile` parses descriptors/thunks before `MAX_IMPORT_ENTRIES` iteration finishes.
 - **Risk and Priority**: Medium / High
 - **Current Status**: `Partially Implemented`
-- **Required Remediation**: Combine early descriptor-table size bounds with worker CPU/memory limits (`SEC-02`, `SEC-03`) to prevent pathological import tables from exhausting resources during `parse_data_directories`.
+- **Required Remediation**: Combine early descriptor-table size bounds with isolated worker CPU/memory limits (`SEC-02`, `SEC-03`) to prevent pathological import tables from exhausting resources during `parse_data_directories`.
 - **Verification and Acceptance Criteria**: Verify oversized/cyclic import tables are bounded in time and memory before worker exhaustion.
-- **Relevant Checkpoint**: Checkpoints 2–3 (initial) / Pre-Malware Hardening (complete)
+- **Relevant Checkpoint**: Checkpoints 2–3 / Security Hardening Pass (initial) / Pre-Malware Hardening (complete)
 - **Evidence of Completion**: Partial bounds in `backend/modules/_pe_validation.py` and `backend/modules/pe_extractor.py`.
 
 ### SEC-08: Overlapping section resource-consumption controls
 - **ID**: `SEC-08`
 - **Affected Component**: `backend/modules/_pe_validation.py`, `backend/modules/pe_extractor.py`
-- **Description**: Section validation checks individual section raw offsets/sizes against `file_size`, but does not cap cumulative bytes hashed/entropy-computed across many overlapping sections pointing to the same file range.
+- **Description**: Implemented `MAX_CUMULATIVE_SECTION_BYTES = 32 * 1024 * 1024` (32 MiB) in `validate_and_open_pe()` (shared by both `ingest_bytes()` and `extract_pe_features()`) and deduplicated entropy computation via `entropy_cache` keyed by `(raw_offset, raw_size)` in `extract_pe_features()`. Rejects pathological overlapping section tables exceeding 32 MiB cumulative raw bytes with `MALFORMED_PE`. Note: static budgets do not guarantee compatibility with every arbitrary valid PE layout outside standard FYP-I limits, and independent fuzz verification remains pending.
 - **Risk and Priority**: Medium / Medium
-- **Current Status**: `Planned`
-- **Required Remediation**: Enforce a cumulative section-byte processing budget or deduplicate entropy computation / reject excessive overlapping raw ranges.
-- **Verification and Acceptance Criteria**: Synthetic PE with 256 overlapping sections spanning 10 MiB completes within bounded time/work or is rejected cleanly.
-- **Relevant Checkpoint**: Pre-Malware Hardening
-- **Evidence of Completion**: Pending.
+- **Current Status**: `Partially Implemented`
+- **Required Remediation**: Independently verify budget behavior against adversarial overlapping-section fixtures and combine with isolated worker CPU/memory limits (`SEC-02`, `SEC-03`).
+- **Verification and Acceptance Criteria**: Synthetic PE with 200 overlapping sections exceeding 32 MiB cumulative raw size is rejected cleanly; valid overlapping sections within budget reuse cached entropy.
+- **Relevant Checkpoint**: Security Hardening Pass (initial) / Pre-Malware Hardening (independent verification)
+- **Evidence of Completion**: `test_overlapping_sections_within_budget_succeed_and_excessive_budget_rejected` in `tests/test_security_hardening.py`.
 
 ### SEC-09: HTTP request-level upload size enforcement
 - **ID**: `SEC-09`
@@ -143,47 +143,47 @@ At the end of every subsequent implementation assignment, newly discovered secur
 
 ### SEC-12: Concurrent analysis resource limits
 - **ID**: `SEC-12`
-- **Affected Component**: `backend/main.py`, `backend/api/analysis.py`, `backend/modules/pipeline.py`
-- **Description**: `create_analysis_endpoint` offloads synchronous PE parsing and DB persistence to Starlette's worker threadpool (`run_in_threadpool`) for event-loop responsiveness (not malware containment), and has no concurrency semaphore or queue limit on simultaneous PE analyses.
+- **Affected Component**: `backend/config.py`, `backend/main.py`, `backend/api/analysis.py`
+- **Description**: Implemented non-blocking admission control using `threading.BoundedSemaphore(max_concurrent_analyses)` (default `2`, bounds `1`–`16`, configurable via `MAX_CONCURRENT_ANALYSES`) on `POST /api/v1/analyses`, returning `503 ANALYSIS_CAPACITY_EXHAUSTED` when saturated while keeping read-only endpoints responsive. Uses nested `try...finally` and `gate_lock` ownership handoff so multipart `form.close()` errors/cancellations cannot leak slots, cancellation before worker start releases capacity immediately while blocking delayed thread starts, and cancellation during active worker execution retains slot ownership until worker termination. Capacity is local per process and is an availability/resource control, **not** OS-level process isolation or malware containment. Admission capacity is released when the analysis worker completes, which may precede completion of asynchronous multipart cleanup. Consequently, the semaphore limits admitted parsing and analysis work but does not establish an absolute bound on all outstanding upload resources. Full resource containment remains deferred to the isolated-worker and upload-resource security architecture.
 - **Risk and Priority**: Medium / Medium
-- **Current Status**: `Planned`
-- **Required Remediation**: Bound concurrent analysis executions (e.g., semaphore or bounded worker pool) and return controlled `503` backpressure if saturated.
-- **Verification and Acceptance Criteria**: Load/concurrency test verifies active analyses never exceed the configured concurrency limit.
-- **Relevant Checkpoint**: Pre-Malware Hardening
-- **Evidence of Completion**: Pending.
+- **Current Status**: `Partially Implemented`
+- **Required Remediation**: Independently verify under load and combine with isolated worker process caps (`SEC-01`..`SEC-03`).
+- **Verification and Acceptance Criteria**: Deterministic tests verify same-lifespan saturation/recovery across success, invalid PE/multipart, `form.close()` errors, unexpected worker errors, and pre/mid-worker cancellation.
+- **Relevant Checkpoint**: Security Hardening Pass (initial) / Pre-Malware Hardening
+- **Evidence of Completion**: `test_same_lifespan_concurrency_saturation_failures_and_recovery`, `test_cancellation_before_and_during_worker_execution_preserves_semaphore_integrity`, and `test_openapi_spec_documents_503_capacity_response` in `tests/test_security_hardening.py`.
 
 ### SEC-13: Parser dependency vulnerability assessment
 - **ID**: `SEC-13`
-- **Affected Component**: `requirements.txt`, `requirements-lock.txt` (`pefile`, `Pillow`, `fastapi`, `python-multipart`)
-- **Description**: Third-party parsing and web dependencies have not yet undergone a formal CVE/advisory audit against pinned lockfile versions.
+- **Affected Component**: `requirements.txt`, `requirements-lock.txt` (`pefile`, `Pillow`, `fastapi`, `starlette`, `python-multipart`, `lightgbm`, `SQLAlchemy`)
+- **Description**: Inventoried exact pinned and installed versions in [docs/dependency_audit.md](dependency_audit.md); formal CVE/advisory lookup against OSV/GHSA/NVD has not yet been executed.
 - **Risk and Priority**: Medium / Medium
 - **Current Status**: `Planned`
 - **Required Remediation**: Audit pinned dependency versions in `requirements-lock.txt` against known security advisories and document findings/upgrades before real malware testing.
 - **Verification and Acceptance Criteria**: Documented dependency audit report with no unmitigated critical/high parser CVEs.
 - **Relevant Checkpoint**: Pre-Malware Hardening
-- **Evidence of Completion**: Pending.
+- **Evidence of Completion**: Dependency inventory and audit checklist in `docs/dependency_audit.md`.
 
 ### SEC-14: Trusted model artifact integrity verification
 - **ID**: `SEC-14`
 - **Affected Component**: `backend/modules/classifier.py`, `research/train_model.py`, `backend/database/models.py` (`model_versions.artifact_sha256`)
-- **Description**: Implemented `backend/modules/classifier.py` using LightGBM's native text model format (`lightgbm_text`, loaded via `lgb.Booster(model_str=...)` from single-read bytes to prevent post-hash TOCTOU reopen and avoid pickle/joblib deserialization). Validates `ModelArtifactMetadata` (`pe-v1`, `pe-api-v1`, `FEATURE_NAMES`, `extractor_version`, `dataset_fingerprint`, explicit UTC `trained_at`), requires `TrustedModelApproval` binding both `expected_artifact_sha256` and `expected_metadata_sha256` when `production_approved=True`, and rejects `is_synthetic=True` in production mode. Production inference remains disabled (`is_production_inference_enabled() == False`). Remaining limitations: the current model and metadata file reader performs a size check before and after reading; before production activation, implement a genuinely bounded read that cannot allocate an arbitrarily large file if its size changes between inspection and receipt. Additionally, no cryptographic signature/PKI infrastructure exists (relies on an independently managed trusted digest record), LightGBM native text-parser fuzz robustness is unverified against adversarial crafted model files, and genuine RanDS provenance/human activation governance remain pending.
+- **Description**: Implemented `backend/modules/classifier.py` using LightGBM's native text model format (`lightgbm_text`, loaded via `lgb.Booster(model_str=...)` from genuinely bounded `handle.read(max_bytes + 1)` single-read bytes to prevent post-hash TOCTOU reopen, unbounded allocation, and pickle/joblib deserialization). Validates `ModelArtifactMetadata` (`pe-v1`, `pe-api-v1`, `FEATURE_NAMES`, `extractor_version`, `dataset_fingerprint`, explicit UTC `trained_at`), requires `TrustedModelApproval` binding both `expected_artifact_sha256` and `expected_metadata_sha256` when `production_approved=True`, and rejects `is_synthetic=True` in production mode. Production inference remains disabled (`is_production_inference_enabled() == False`). Remaining limitations: no cryptographic signature/PKI infrastructure exists (relies on an independently managed trusted digest record), LightGBM native text-parser fuzz robustness is unverified against adversarial crafted model files, and genuine RanDS provenance/human activation governance remain pending.
 - **Risk and Priority**: High / High
 - **Current Status**: `Partially Implemented`
 - **Required Remediation**: Obtain an approved genuine model artifact with verified RanDS provenance (`SEC-19`), maintain an independently controlled `TrustedModelApproval` allowlist (never trusting self-declared metadata flags or companion hashes alone), and verify pipeline `error` fallback before enabling production inference.
 - **Verification and Acceptance Criteria**: Independent review and tests confirm tampered model or metadata digests, incompatible extractor/schema versions, unapproved metadata mutations, and synthetic artifacts are rejected, and prediction status defaults to `not_evaluated` or `error` without failing structural analysis.
 - **Relevant Checkpoint**: Checkpoint 6B (infrastructure) / Checkpoint 6C (production activation)
-- **Evidence of Completion**: Unit and integration tests in `tests/test_classifier.py` and `tests/test_ml_pipeline.py`.
+- **Evidence of Completion**: Unit and integration tests in `tests/test_classifier.py`, `tests/test_ml_pipeline.py`, and `tests/test_security_hardening.py` (`test_bounded_model_and_metadata_reads_enforce_read_limit_against_growing_file`).
 
 ### SEC-15: Malformed-input robustness and fuzz testing
 - **ID**: `SEC-15`
 - **Affected Component**: `backend/modules/ingestion.py`, `backend/modules/pe_extractor.py`, `backend/modules/_pe_validation.py`
-- **Description**: Current tests use deterministic synthetic malformed fixtures; systematic fuzzing/mutation testing of `pefile` and extractor boundaries has not yet been performed.
+- **Description**: Targeted malformed-input regression fixtures exist (`tests/test_security_hardening.py`, `tests/test_ingestion.py`, `tests/test_pe_extractor.py`), but systematic mutation/fuzzing campaigns of `pefile` and extractor boundaries have not yet been performed. Targeted regression tests do not provide comprehensive fuzz-testing assurance.
 - **Risk and Priority**: Medium / Medium
-- **Current Status**: `Planned`
+- **Current Status**: `Partially Implemented`
 - **Required Remediation**: Run bounded mutation/fuzz testing over PE headers, section tables, and import directories to verify no unhandled exceptions or hangs occur.
 - **Verification and Acceptance Criteria**: Fuzz suite completes without unhandled exceptions, crashes, or hangs; any discovered edge cases have regression tests.
 - **Relevant Checkpoint**: Pre-Malware Hardening
-- **Evidence of Completion**: Pending.
+- **Evidence of Completion**: Targeted regression tests in `tests/test_security_hardening.py` (`test_malformed_input_regression_matrix_returns_controlled_422_with_clean_db`).
 
 ### SEC-16: Network isolation verification
 - **ID**: `SEC-16`
