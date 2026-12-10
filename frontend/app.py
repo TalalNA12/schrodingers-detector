@@ -1,0 +1,79 @@
+"""Main Streamlit entrypoint for Schrödinger's Detector."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+# Ensure repository root is on sys.path when launched via `streamlit run frontend/app.py`.
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+import streamlit as st
+
+from frontend.api_client import DetectorAPIClient
+from frontend.components.sidebar import render_sidebar
+from frontend.config import get_frontend_config
+
+
+def _init_session_state() -> None:
+    if "active_view" not in st.session_state:
+        st.session_state["active_view"] = "Analyze Sample"
+    if "selected_analysis_id" not in st.session_state:
+        st.session_state["selected_analysis_id"] = None
+    if "latest_analysis" not in st.session_state:
+        st.session_state["latest_analysis"] = None
+
+
+def main() -> None:
+    """Render the Schrödinger's Detector Streamlit application."""
+    st.set_page_config(
+        page_title="Schrödinger's Detector",
+        layout="wide",
+    )
+    _init_session_state()
+
+    config = get_frontend_config()
+    client = DetectorAPIClient(config)
+
+    selected_view, health_payload, health_error = render_sidebar(
+        client,
+        active_view=str(st.session_state["active_view"]),
+    )
+    st.session_state["active_view"] = selected_view
+
+    st.title("Schrödinger's Detector — Static PE Analysis")
+    st.info(
+        "This prototype performs deterministic static PE structural analysis and "
+        "binary grayscale visualization via the local FastAPI backend. "
+        "Ransomware classification is reported honestly when no trained model is active."
+    )
+
+    if health_payload is None:
+        st.error(
+            health_error
+            or "Backend service is unavailable. Start FastAPI before submitting files."
+        )
+        st.code(
+            "python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000",
+            language="cmd",
+        )
+        return
+
+    if selected_view == "Analyze Sample":
+        st.subheader("Analyze PE Sample")
+        st.caption(
+            f"Backend ready (`model_available={bool(health_payload.get('model_available'))}`). "
+            "Upload and structural evidence dashboard will be wired in checkpoint TY-3."
+        )
+    else:
+        st.subheader("Analysis History")
+        st.caption(
+            "Persisted history list, analyst notes CRUD, and JSON report export "
+            "will be wired in checkpoint TY-4."
+        )
+
+
+if __name__ == "__main__":
+    main()
