@@ -13,6 +13,7 @@ if str(_PROJECT_ROOT) not in sys.path:
 import streamlit as st
 
 from frontend.api_client import DetectorAPIClient
+from frontend.components.history_view import render_history_view
 from frontend.components.sidebar import render_sidebar
 from frontend.components.submit_view import render_submit_view
 from frontend.config import get_frontend_config
@@ -29,6 +30,14 @@ def _init_session_state() -> None:
         st.session_state["latest_analysis_image"] = None
     if "latest_analysis_image_error" not in st.session_state:
         st.session_state["latest_analysis_image_error"] = None
+    if "history_offset" not in st.session_state:
+        st.session_state["history_offset"] = 0
+    if "prepared_report" not in st.session_state:
+        st.session_state["prepared_report"] = None
+    if "history_flash_success" not in st.session_state:
+        st.session_state["history_flash_success"] = None
+    if "notes_flash_success" not in st.session_state:
+        st.session_state["notes_flash_success"] = None
 
 
 def main() -> None:
@@ -69,11 +78,7 @@ def main() -> None:
     if selected_view == "Analyze Sample":
         render_submit_view(client)
     else:
-        st.subheader("Analysis History")
-        st.caption(
-            "Persisted history list, analyst notes CRUD, and JSON report export "
-            "will be wired in checkpoint TY-4."
-        )
+        render_history_view(client)
 
 
 if __name__ == "__main__":

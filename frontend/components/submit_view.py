@@ -13,6 +13,11 @@ from frontend.components.analysis_view import (
     render_analysis_detail,
     sanitize_display_text,
 )
+from frontend.components.notes_panel import (
+    clear_prepared_report,
+    render_notes_section,
+    render_report_export,
+)
 
 
 def execute_pe_submission(
@@ -23,6 +28,7 @@ def execute_pe_submission(
     state: MutableMapping[str, Any],
 ) -> tuple[bool, str]:
     """Submit PE bytes to the backend, update session state, and clear stale results on failure."""
+    clear_prepared_report(state)
     try:
         result = client.submit_analysis(filename, raw_bytes)
     except BackendAPIError as exc:
@@ -127,10 +133,36 @@ def render_submit_view(client: DetectorAPIClient) -> None:
 
     latest = st.session_state.get("latest_analysis")
     if isinstance(latest, dict):
+        latest_id = int(latest["id"])
+        st.divider()
+        render_report_export(
+            client,
+            analysis_id=latest_id,
+            key_prefix=f"submit_{latest_id}",
+        )
         st.divider()
         render_analysis_detail(
             latest,
             image_bytes=st.session_state.get("latest_analysis_image"),
             image_error=st.session_state.get("latest_analysis_image_error"),
-            key_prefix=f"submit_{latest.get('id', 'latest')}",
+            key_prefix=f"submit_{latest_id}",
+        )
+
+        def _refresh_latest_analysis() -> None:
+            try:
+                st.session_state["latest_analysis"] = client.get_analysis(latest_id)
+            except BackendAPIError as exc:
+                if exc.status_code == 404:
+                    st.session_state["latest_analysis"] = None
+                    st.session_state["latest_analysis_image"] = None
+                    st.session_state["latest_analysis_image_error"] = None
+                    clear_prepared_report(st.session_state, analysis_id=latest_id)
+
+        st.divider()
+        render_notes_section(
+            client,
+            analysis_id=latest_id,
+            notes=list(latest.get("notes") or []),
+            key_prefix=f"submit_{latest_id}",
+            on_change=_refresh_latest_analysis,
         )
