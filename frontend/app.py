@@ -14,6 +14,7 @@ import streamlit as st
 
 from frontend.api_client import DetectorAPIClient
 from frontend.components.sidebar import render_sidebar
+from frontend.components.submit_view import render_submit_view
 from frontend.config import get_frontend_config
 
 
@@ -24,6 +25,10 @@ def _init_session_state() -> None:
         st.session_state["selected_analysis_id"] = None
     if "latest_analysis" not in st.session_state:
         st.session_state["latest_analysis"] = None
+    if "latest_analysis_image" not in st.session_state:
+        st.session_state["latest_analysis_image"] = None
+    if "latest_analysis_image_error" not in st.session_state:
+        st.session_state["latest_analysis_image_error"] = None
 
 
 def main() -> None:
@@ -62,11 +67,7 @@ def main() -> None:
         return
 
     if selected_view == "Analyze Sample":
-        st.subheader("Analyze PE Sample")
-        st.caption(
-            f"Backend ready (`model_available={bool(health_payload.get('model_available'))}`). "
-            "Upload and structural evidence dashboard will be wired in checkpoint TY-3."
-        )
+        render_submit_view(client)
     else:
         st.subheader("Analysis History")
         st.caption(
