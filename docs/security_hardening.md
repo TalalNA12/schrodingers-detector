@@ -165,14 +165,14 @@ At the end of every subsequent implementation assignment, newly discovered secur
 
 ### SEC-14: Trusted model artifact integrity verification
 - **ID**: `SEC-14`
-- **Affected Component**: Future `backend/modules/classifier.py`, `backend/database/models.py` (`model_versions.artifact_sha256`)
-- **Description**: Model loading/inference is not yet implemented. Loading unverified or untrusted model files poses deserialization and integrity risks.
+- **Affected Component**: `backend/modules/classifier.py`, `research/train_model.py`, `backend/database/models.py` (`model_versions.artifact_sha256`)
+- **Description**: Implemented `backend/modules/classifier.py` using LightGBM's native text model format (`lightgbm_text`, loaded via `lgb.Booster(model_str=...)` from single-read bytes to prevent post-hash TOCTOU reopen and avoid pickle/joblib deserialization). Validates `ModelArtifactMetadata` (`pe-v1`, `pe-api-v1`, `FEATURE_NAMES`, `extractor_version`, `dataset_fingerprint`, explicit UTC `trained_at`), requires `TrustedModelApproval` binding both `expected_artifact_sha256` and `expected_metadata_sha256` when `production_approved=True`, and rejects `is_synthetic=True` in production mode. Production inference remains disabled (`is_production_inference_enabled() == False`). Remaining limitations: the current model and metadata file reader performs a size check before and after reading; before production activation, implement a genuinely bounded read that cannot allocate an arbitrarily large file if its size changes between inspection and receipt. Additionally, no cryptographic signature/PKI infrastructure exists (relies on an independently managed trusted digest record), LightGBM native text-parser fuzz robustness is unverified against adversarial crafted model files, and genuine RanDS provenance/human activation governance remain pending.
 - **Risk and Priority**: High / High
-- **Current Status**: `Planned`
-- **Required Remediation**: Enforce SHA-256 checksum verification of model artifacts against trusted metadata, validate exact `feature_schema_version` (`pe-v1`) match, and prohibit unsafe pickle/arbitrary deserialization.
-- **Verification and Acceptance Criteria**: Tests verify tampered or schema-mismatched model artifacts are rejected and prediction status defaults to `error` or `not_evaluated`.
-- **Relevant Checkpoint**: Conditional ML Integration (Phase 4)
-- **Evidence of Completion**: Pending.
+- **Current Status**: `Partially Implemented`
+- **Required Remediation**: Obtain an approved genuine model artifact with verified RanDS provenance (`SEC-19`), maintain an independently controlled `TrustedModelApproval` allowlist (never trusting self-declared metadata flags or companion hashes alone), and verify pipeline `error` fallback before enabling production inference.
+- **Verification and Acceptance Criteria**: Independent review and tests confirm tampered model or metadata digests, incompatible extractor/schema versions, unapproved metadata mutations, and synthetic artifacts are rejected, and prediction status defaults to `not_evaluated` or `error` without failing structural analysis.
+- **Relevant Checkpoint**: Checkpoint 6B (infrastructure) / Checkpoint 6C (production activation)
+- **Evidence of Completion**: Unit and integration tests in `tests/test_classifier.py` and `tests/test_ml_pipeline.py`.
 
 ### SEC-15: Malformed-input robustness and fuzz testing
 - **ID**: `SEC-15`
